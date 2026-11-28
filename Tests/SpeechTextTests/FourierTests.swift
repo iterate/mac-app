@@ -48,11 +48,16 @@ private final class Events: @unchecked Sendable {
 }
 
 /// Talks for `seconds` in pieces of 0.1 s at the clock's pace, as a microphone does.
-private func talk(_ listening: SpeechListening, seconds: Double) async {
+/// Pushes `seconds` of sound in steps of 0.1 s. The answer is the seconds it really took: on a
+/// busy machine each sleep runs over, and a pace of once a second then fits more passes.
+@discardableResult
+private func talk(_ listening: SpeechListening, seconds: Double) async -> Double {
+    let start = Date()
     for _ in 0..<Int(seconds * 10) {
         listening.push(loud(0.1))
         try? await Task.sleep(nanoseconds: 100_000_000)
     }
+    return Date().timeIntervalSince(start)
 }
 
 final class PacedEngineTests: XCTestCase {
@@ -118,12 +123,13 @@ final class PacedEngineTests: XCTestCase {
         let heard = Events()
         let recognizer = SpeechRecognizer(model: .fourier2b, words: .empty, engine: { PacedEngine(model) }) { heard.add($0) }
         recognizer.start()
-        await talk(recognizer, seconds: 3.5)
+        let took = await talk(recognizer, seconds: 3.5)
         let segments = await recognizer.finish()
         XCTAssertEqual(segments.map(\.text), ["heard 3 s"])
         let partials = model.passes.filter { !$0.final }
         XCTAssertGreaterThanOrEqual(partials.count, 2, "the pill gets words while the speaker talks")
-        XCTAssertLessThanOrEqual(partials.count, 4)
+        // once a second at most, over the seconds the talk really took (3.5 s gives 4)
+        XCTAssertLessThanOrEqual(partials.count, Int(took) + 1, "talked for \(took) s")
         for (before, after) in zip(partials, partials.dropFirst()) {
             XCTAssertGreaterThanOrEqual(after.at.timeIntervalSince(before.at), 0.95)
             XCTAssertGreaterThan(after.seconds, before.seconds, "each pass hears the stretch so far")
@@ -162,12 +168,13 @@ final class FourierChoiceTests: XCTestCase {
         transcriber.set(SpeechRoute(.openAI, .reachable), local: .fourier2b)
         let listening = transcriber.listening(.live, words: .empty) { heard.add($0) }.listening
         listening.start()
-        await talk(listening, seconds: 2.5)
+        let took = await talk(listening, seconds: 2.5)
         let segments = await listening.finish()
         XCTAssertEqual(segments.map(\.text), ["heard 2 s"])
         XCTAssertTrue(heard.notes.contains { $0.contains("no OpenAI key") && $0.contains("the local model hears it") }, "\(heard.notes)")
         XCTAssertTrue(heard.notes.contains { $0.contains("oruk-fourier-2b is ready") }, "\(heard.notes)")
-        XCTAssertLessThanOrEqual(model.passes.filter { !$0.final }.count, 3)
+        // once a second at most, over the seconds the talk really took (2.5 s gives 3)
+        XCTAssertLessThanOrEqual(model.passes.filter { !$0.final }.count, Int(took) + 1, "talked for \(took) s")
         XCTAssertEqual(model.passes.filter(\.final).count, 1)
     }
 
