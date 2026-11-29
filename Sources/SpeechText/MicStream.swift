@@ -43,7 +43,7 @@ public final class MicSubscription: @unchecked Sendable {
 }
 
 /// LAYER 1, THE MICROPHONE STREAM (README, "Listening"): the one owner of the input device.
-/// Every feature that hears the microphone reads it: dictation and the input bar (`SpeechSession`),
+/// Every feature that hears the microphone reads it: dictation and the input bar (`SpeechSession`), a capture's voice,
 /// Always listen (`StretchListener`), and the record's `mic-0` (`tapRaw`). The device runs while
 /// anyone reads, and only then; its change (headphones in, another microphone chosen) is handled
 /// once, by the device (`Microphone`).

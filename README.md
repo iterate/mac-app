@@ -944,18 +944,28 @@ with a lock while it stays on and the time since the start.
 ### Dictation becomes a capture
 
 While a dictation stays on (fn tapped twice, or ⌥⇧D), you can switch to showing instead of
-telling. Tap **⇧** alone (down and up, with no other key in between). A capture starts at once
-on the display under the pointer ("Capture" below). The pill changes to the capture's row as soon as
-you let go of ⇧, before the recording runs. There is one pill and one view, and a capture's row is a
-version of a dictation's.
-- Hold ⇧ and move the pointer to draw, and click on things.
+telling. Press **⇧** alone and keep it down: the capture is on at the press, on the display under
+the pointer ("Capture" below), and the ⇧ you hold draws at once. In the same pass as the press,
+the ink's window comes in front, the pointer is watched and the pill changes to the capture's row.
+There is one pill and one view, and a capture's row is a version of a dictation's.
+- Hold ⇧ and move the pointer to draw, and click on things. Each hold of ⇧ starts a stroke at its
+  press. A way shorter than 6 points is no mark.
+- Nothing waits for the screen's movie. It starts a moment after the press, and `capture.json` says
+  when (`movie`, in ms from the start); the screen's own times count from there.
+- While a dictation stays on, the app makes the ink's window ahead (ordered out) and fetches the
+  list of the screen's windows. No stream runs before the ⇧, so a dictation alone never shows
+  macOS's recording sign.
+- The capture hears through the app's one microphone stream, the dictation's own: no second
+  microphone opens, and the voice goes on with no gap. `voice.m4a` is written from that stream.
+- The app's log gives the times: the ink's window in front, the first ink point and the movie's
+  start, each in ms after the press.
 - Your words from before the ⇧ go into the capture's transcript as its first words.
 - The next press of **fn** ends the capture and sends it. **Esc** ends it and sends nothing (it does not reach the app in front).
 - The capture's text (its id and `itx.getScrawl`) is written where the cursor is, and it also
   stays on the clipboard. ⌥⇧S ends it too.
 
 ⇧ is heard only while a dictation stays on, and only when a capture can start now (Screen
-Recording given, no capture running). ⇧ with a letter is typing, not a tap.
+Recording given, no capture running). ⇧ with ⌘, ⌥ or ⌃ already down is a combination.
 
 - **fn needs Accessibility.** The app hears fn with event taps of the session, which macOS
   gives only to an app with Accessibility (the permission that also writes the text for you). One
@@ -1196,7 +1206,7 @@ features are built on what it writes, and none of them chooses a model.
 
 | Layer | What it is | Its events | Who reads them |
 | --- | --- | --- | --- |
-| 1. The microphone stream | `MicStream`: the one owner of the input device (an `AVAudioEngine` tap, or the audio fixture) | `frame`: 16 kHz mono samples and the wall time of the first one; the device's own buffers and their host time; `failed` | `SpeechSession` (dictation, the input bar), Always listen, the record's `mic-0` |
+| 1. The microphone stream | `MicStream`: the one owner of the input device (an `AVAudioEngine` tap, or the audio fixture) | `frame`: 16 kHz mono samples and the wall time of the first one; the device's own buffers and their host time; `failed` | `SpeechSession` (dictation, the input bar), a capture's voice, Always listen, the record's `mic-0` |
 | 2. Speech detection | `SpeechGate` on Silero VAD | `speech started` (its time), `speech ended` (its start and end) | Always listen |
 | 3. The transcription stream | The one `Transcriber`: OpenAI or the local model, as the rule picks, for each stretch of speech | `partial` (ephemeral: the stretch's words so far, as heard and with the word list's corrections); `segment` (final: the text, the heard words, the corrections, the start and end, the model, the stretch and what heard it) | The pill and the input bar (the partials of their own stretch); `Listening` (the segments: the transcript in memory and the record's `transcript` track) |
 | 4. The features | Dictation, the input bar, the capture, the history and "Paste the last transcript", Always listen, the record's `transcript` track | | The person |
@@ -1274,7 +1284,7 @@ features are built on what it writes, and none of them chooses a model.
 `ui.state`'s `listening` has the counts: whether Always listen runs, the stretches it found, the
 stream's readers and starts, and the last stretch (its id, seconds and text, for a test copy).
 
-Not built yet: the capture on the stream (its movie needs the voice), the other microphones in the
+Not built yet: the other microphones in the
 record (`mic-0` is the default input now; a Bluetooth input is not opened for it, as before), the
 sound of an Always-listen stretch that began before fn down given to that dictation, and Always
 listen's partials.

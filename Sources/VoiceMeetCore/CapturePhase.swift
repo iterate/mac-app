@@ -5,8 +5,10 @@ import Foundation
 /// during the start's waits makes no second capture.
 public enum CapturePhase: Equatable, Sendable {
     case idle
-    /// From the press to the first frame: the permission, the display, the stream.
-    case starting
+    /// From the press to the movie's first frame. The ink, the clicks, the pictures and the voice
+    /// work already: they wait for nothing. The screen's stream starts meanwhile.
+    case opening
+    /// The movie records too.
     case running
     /// From the press that ends it to the last line to its job: the last picture, the movie, the voice.
     case ending
@@ -18,11 +20,15 @@ public enum CapturePhase: Equatable, Sendable {
     }
 
     /// ⌥⇧S, the pill's Send, `capture.toggle`, and the end of the longest capture.
+    /// Whether ink, clicks and pictures are heard now.
+    public var isOn: Bool { self == .opening || self == .running }
+
     public var toggle: Act {
         switch self {
         case .idle: return .start
-        case .running: return .end
-        case .starting, .ending: return .nothing
+        // an end while it opens comes once the movie runs
+        case .opening, .running: return .end
+        case .ending: return .nothing
         }
     }
 

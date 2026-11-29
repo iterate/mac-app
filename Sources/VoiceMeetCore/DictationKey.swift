@@ -175,9 +175,9 @@ public struct KeyTapRule: Equatable, Sendable {
         case fn(down: Bool)
         case escape
         case otherKey
-        /// ⇧ went down and up with no key and no other modifier between, while `hearsShift`: a
-        /// dictation kept on with no key becomes a capture (README, "Dictation becomes a capture").
-        case shiftTapped
+        /// ⇧ went down with no other modifier, while `hearsShift`: a dictation kept on with no key
+        /// becomes a capture at once, and the ⇧ held draws (README, "Dictation becomes a capture").
+        case shiftDown
     }
 
     /// fn (63, `kVK_Function`), and the 🌐 key of some keyboards (179).
@@ -192,40 +192,24 @@ public struct KeyTapRule: Equatable, Sendable {
     public var escape = false
     /// A dictation is locked: Esc goes to it and to no app.
     public var swallowsEscape = false
-    /// A dictation is locked: a tap of ⇧ alone matters (`shiftTapped`).
-    public var hearsShift = false {
-        didSet { if !hearsShift { shiftAlone = false } }
-    }
-    /// ⇧ is down, and nothing else happened since.
-    private var shiftAlone = false
+    /// A dictation is locked: ⇧ going down matters (`shiftDown`).
+    public var hearsShift = false
 
     public init() {}
 
-    /// A key spoils a tap of ⇧, so key presses matter while ⇧ is heard.
-    public var wantsKeyDowns: Bool { fnDown || escape || hearsShift }
+    public var wantsKeyDowns: Bool { fnDown || escape }
 
     /// A modifier changed: fn itself, or another one, which is fn's combination while fn is down.
-    /// `shift`: whether the event's flags hold ⇧.
-    public mutating func flagsChanged(code: Int64, fn: Bool, shift: Bool = false) -> Heard? {
+    /// `shift`: whether the event's flags hold ⇧; `others`: whether they hold ⌘, ⌥ or ⌃.
+    public mutating func flagsChanged(code: Int64, fn: Bool, shift: Bool = false, others: Bool = false) -> Heard? {
         if Self.fnCodes.contains(code) {
             fnDown = fn
-            shiftAlone = false
             return .fn(down: fn)
         }
-        if fnDown {
-            shiftAlone = false
-            return .otherKey
-        }
-        guard hearsShift, Self.shiftCodes.contains(code) else {
-            shiftAlone = false
-            return nil
-        }
-        if shift {
-            shiftAlone = true
-            return nil
-        }
-        defer { shiftAlone = false }
-        return shiftAlone ? .shiftTapped : nil
+        if fnDown { return .otherKey }
+        // ⇧ down alone, at once: no wait for its release, so that the ⇧ held draws
+        guard hearsShift, Self.shiftCodes.contains(code), shift, !others else { return nil }
+        return .shiftDown
     }
 
     /// A key went down. `swallow`: the key goes to no app.
@@ -233,7 +217,6 @@ public struct KeyTapRule: Equatable, Sendable {
         // macOS sends the 🌐 key as a key press too, when a short tap of it ends and fn is still
         // down: that is fn itself, not fn's combination, or every tap would be thrown away
         if Self.fnCodes.contains(code) { return (nil, false) }
-        shiftAlone = false
         if code == Self.escapeCode, escape { return (.escape, swallowsEscape) }
         return (fnDown ? .otherKey : nil, false)
     }

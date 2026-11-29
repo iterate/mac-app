@@ -28,7 +28,8 @@ final class FnTap: @unchecked Sendable {
         case fn(down: Bool, at: Date)
         case escape
         case otherKey
-        case shiftTapped
+        /// ⇧ went down alone: when, as the tap heard it.
+        case shiftDown(at: Date)
     }
 
     /// What the dictation wants from the keys, set by the main actor.
@@ -37,7 +38,7 @@ final class FnTap: @unchecked Sendable {
         var escape = false
         /// A dictation is locked: Esc goes to it and to no app.
         var swallowsEscape = false
-        /// A dictation is locked: a tap of ⇧ alone makes it a capture.
+        /// A dictation is locked: ⇧ down alone makes it a capture.
         var shift = false
     }
 
@@ -120,7 +121,7 @@ final class FnTap: @unchecked Sendable {
             defer { taps.fit() }
             switch type {
             case .flagsChanged:
-                return (taps.rule.flagsChanged(code: code(), fn: event.flags.contains(.maskSecondaryFn), shift: event.flags.contains(.maskShift)), false)
+                return (taps.rule.flagsChanged(code: code(), fn: event.flags.contains(.maskSecondaryFn), shift: event.flags.contains(.maskShift), others: !event.flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl])), false)
             case .keyDown:
                 return taps.rule.keyDown(code: code())
             case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -145,7 +146,7 @@ final class FnTap: @unchecked Sendable {
         case .fn(let down): event = .fn(down: down, at: Date())
         case .escape: event = .escape
         case .otherKey: event = .otherKey
-        case .shiftTapped: event = .shiftTapped
+        case .shiftDown: event = .shiftDown(at: Date())
         }
         let handle = handle
         DispatchQueue.main.async { MainActor.assumeIsolated { handle(event) } }

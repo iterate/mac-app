@@ -5,7 +5,7 @@ final class CapturePhaseTests: XCTestCase {
     /// Astra 5, Fable 3: a second press while the first one's start waits makes no second capture.
     func testAPressWhileItStartsOrEndsDoesNothing() {
         XCTAssertEqual(CapturePhase.idle.toggle, .start)
-        XCTAssertEqual(CapturePhase.starting.toggle, .nothing)
+        XCTAssertEqual(CapturePhase.opening.toggle, .end)
         XCTAssertEqual(CapturePhase.running.toggle, .end)
         XCTAssertEqual(CapturePhase.ending.toggle, .nothing)
     }
