@@ -207,7 +207,7 @@ enum Rendering {
         }
         drawn = MindSwitcher.render(to: folder) && drawn
         drawn = ActivityLog.render(to: folder) && drawn
-        drawn = CapturePillView.render(to: folder) && drawn
+        drawn = CapturePill.render(to: folder) && drawn
         drawn = MindInput.render(to: folder) && drawn
         drawn = Dictation.render(to: folder) && drawn
         drawn = IterateIcon.render(to: folder) && drawn
