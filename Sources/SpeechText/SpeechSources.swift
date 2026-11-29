@@ -50,12 +50,12 @@ public final class SpeechAudio: @unchecked Sendable {
 /// a start of the audio hardware takes a moment. `start` throws only when this Mac has no input
 /// now; an engine that does not start is told to `failed`. When the input changes (headphones
 /// in, another microphone chosen), macOS stops the engine: the tap is made again in the new
-/// format and the engine starts again, and when that fails, `failed` says so.
+/// format, on a new engine, and it starts again; when that fails, `failed` says so.
 public final class Microphone: SpeechSource, @unchecked Sendable {
     /// Every microphone's work, in order: a stop before the next start.
     private static let queue = DispatchQueue(label: "com.iterate.speech.microphone", qos: .userInitiated)
-    private let engine = AVAudioEngine()
-    /// Used on `queue` alone.
+    /// Used on `queue` alone, as all below. A new one after each change of the input.
+    private var engine = AVAudioEngine()
     private var isRunning = false
     private var changes: NSObjectProtocol?
     private var take: (@Sendable (AVAudioPCMBuffer, UInt64) -> Void)?
@@ -68,24 +68,39 @@ public final class Microphone: SpeechSource, @unchecked Sendable {
             self.take = take
             self.failed = failed
             isRunning = true
-            changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-                guard let self else { return }
-                Self.queue.async { self.run(again: true) }
-            }
+            watchChanges()
             run(again: false)
+        }
+    }
+
+    /// On `queue`: a change of the input (`AVAudioEngineConfigurationChange`) of this engine.
+    private func watchChanges() {
+        if let changes { NotificationCenter.default.removeObserver(changes) }
+        changes = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            guard let self else { return }
+            Self.queue.async { self.run(again: true) }
         }
     }
 
     /// On `queue`: the tap in the input's format now, and the engine started.
     private func run(again: Bool) {
         guard isRunning, let take else { return }
-        let input = engine.inputNode
         if again {
-            input.removeTap(onBus: 0)
+            engine.inputNode.removeTap(onBus: 0)
             engine.stop()
+            // A new engine reads the input as it is now. The old one's input node can keep the
+            // format from before the change, and a tap in a format the hardware no longer has
+            // raises an Objective-C exception, which Swift cannot catch: the app ended (a capture
+            // that opened the microphone too, 2026-11-29).
+            engine = AVAudioEngine()
+            watchChanges()
         }
+        let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        let hardware = input.inputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { return fail("This Mac has no microphone now.") }
+        // the condition that AVAudioEngine checks with an exception, said as a failure instead
+        guard format.sampleRate == hardware.sampleRate else { return fail("The microphone changed while it started: try again.") }
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, when in
             take(buffer, when.isHostTimeValid ? when.hostTime : mach_absolute_time())
         }
