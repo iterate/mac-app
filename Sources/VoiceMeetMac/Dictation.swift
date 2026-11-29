@@ -132,7 +132,8 @@ final class Dictation: SpeechClient {
     private lazy var tap = FnTap { [weak self] event in self?.heard(event) }
     private var trustWatch: NSObjectProtocol?
     private var guideOpened = false
-    private let pill = DictationPillModel()
+    /// The dictation's row of the one pill (`Pill`).
+    private var pill: DictationPillModel { Pill.shared.dictation }
     private var hide: DispatchWorkItem?
     /// The start sound of a hold of fn, which waits `fnCueDelay`.
     private var startCue: DispatchWorkItem?
@@ -199,11 +200,16 @@ final class Dictation: SpeechClient {
         becameCapture = true
         key.ended()
         keyChanged()
-        // the pill stays until the capture draws in it: one pill, which changes in place (`Pill`)
+        // the pill stays until the capture draws in it, which it does at once: one pill, whose row
+        // changes in place (`Pill`)
         Pill.shared.handOver(.dictation, orHideAfter: 5)
         becomeCapture()
-        session.finish(self)
-        onChange()
+        // the end of the listening after the new row is on the screen
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.session.finish(self)
+            self.onChange()
+        }
     }
 
     /// `dictation.start` on the control socket: fn down, as a hold.
@@ -597,8 +603,7 @@ final class Dictation: SpeechClient {
     /// The one pill at the bottom of the display under the pointer (`Pill`).
     private func showPill() {
         hide?.cancel()
-        let pill = self.pill
-        Pill.shared.show(.dictation, width: DictationPill.width, takesClicks: false, view: DictationPill(model: pill))
+        Pill.shared.show(.dictation, width: Pill.dictationWidth, takesClicks: false)
     }
 
     private func hidePill(after seconds: Double) {
@@ -635,14 +640,10 @@ struct LevelBars: View {
     }
 }
 
-/// The pill at the bottom of the screen while a dictation goes: one row that runs sideways, the
-/// newest words at the right, so that a long dictation shows at a glance that it is heard.
-struct DictationPill: View {
+/// The dictation's row of the one pill (`PillView`): one row that runs sideways, the newest words
+/// at the right, so that a long dictation shows at a glance that it is heard.
+struct DictationPillRow: View {
     @ObservedObject var model: DictationPillModel
-
-    static let width: CGFloat = 460
-    static let height = Pill.height
-    static let shape = Pill.shape
 
     var body: some View {
         HStack(spacing: 10) {
@@ -688,13 +689,8 @@ struct DictationPill: View {
                 Spacer(minLength: 0)
             }
         }
-        .font(.system(size: Theme.Size.pillText))
-        .foregroundStyle(Theme.t1)
         // the design's padding (14) inside its edge of 1 point
         .padding(.horizontal, 15)
-        .frame(width: Self.width, height: Self.height)
-        .background(Theme.surface, in: Self.shape)
-        .overlay(Self.shape.strokeBorder(Theme.edge, lineWidth: 1))
     }
 }
 
@@ -763,14 +759,15 @@ extension Dictation {
             ("failed", .failed("On the clipboard: press ⌘V"), "", false, 0),
         ]
         for (name, phase, text, locked, seconds) in states {
-            let model = DictationPillModel()
+            let pill = Pill(drawing: .dictation)
+            let model = pill.dictation
             model.phase = phase
             model.show(HeardText(text, words: words))
             model.locked = locked
             model.clock = phase == .listening ? .fixed(seconds) : .none
             model.level = 1
             for (dark, tone) in [(false, "light"), (true, "dark")] {
-                let view = DictationPill(model: model).padding(24)
+                let view = PillView(pill: pill).frame(width: Pill.dictationWidth, height: Pill.height).padding(24)
                 drawn = drawn && Rendering.png(of: view, dark: dark, to: folder.appendingPathComponent("dictation-\(name)-\(tone).png"))
             }
         }

@@ -7,7 +7,7 @@ import SpeechText
 import SwiftUI
 import VoiceMeetCore
 
-/// What the pill at the top of the display says.
+/// What the capture's row of the one pill (`Pill`) shows.
 @MainActor
 final class CapturePill: ObservableObject {
     @Published var text = ""
@@ -16,6 +16,17 @@ final class CapturePill: ObservableObject {
     @Published var startedAt: Date?
     /// The part of the bytes that went up, while the capture is sent.
     @Published var progress: Double?
+    var send: () -> Void = {}
+    var discard: () -> Void = {}
+
+    /// Room for the dot, the clock and the two buttons while it records, the face, the bar, the
+    /// words: at least a dictation's width, so that a dictation that becomes a capture keeps its size.
+    var width: CGFloat {
+        let controls: CGFloat = startedAt == nil ? 60 : 250
+        let face: CGFloat = mind == nil ? 0 : 26
+        let bar: CGFloat = progress == nil ? 0 : 110
+        return min(max(controls + face + bar + CGFloat(text.count * 8), Pill.dictationWidth), 760)
+    }
 }
 
 /// A CAPTURE, made by the person: ⌥⇧S, then talk, click and draw (hold ⇧ and move the mouse: no
@@ -92,7 +103,8 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     var words: (String?) -> WordList = { _ in .empty }
 
     private let log = AppLog("capture")
-    private let pill = CapturePill()
+    /// The capture's row of the one pill (`Pill`).
+    private var pill: CapturePill { Pill.shared.capture }
     private var id = ""
     private var folder = Capture.folder
     private var zero = Date()
@@ -168,13 +180,21 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     /// Whether a dictation kept on can become a capture now.
     var canStartFromDictation: Bool { phase == .idle && Permission.screenRecording.isGranted }
 
-    /// ⇧ in a dictation kept on: a capture starts at once.
+    /// ⇧ in a dictation kept on: a capture starts at once, and its row is in the pill before the
+    /// recording runs.
     func startFromDictation() {
         guard canStartFromDictation else { return }
         byDictation = true
         before = nil
         pasted = false
+        pinned = session
+        say(Self.drawsLine(byDictation: true), startedAt: Date())
         Task { @MainActor in await start() }
+    }
+
+    /// The pill's line while a capture records.
+    private static func drawsLine(byDictation: Bool) -> String {
+        byDictation ? "⇧ and move draws · fn sends" : "⇧ and move draws · ⌥⇧S sends"
     }
 
     /// The dictation's words before this capture. False when no capture that a dictation became
@@ -229,6 +249,8 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
             if phase == .starting {
                 phase = .idle
                 byDictation = false
+                // the row shown at ⇧ goes, unless a failure's line took it
+                if pill.startedAt != nil { Pill.shared.hide(.capture) }
             }
         }
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -300,7 +322,7 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         isReadingWindow = false
         phase = .running
         isInkArmed = false
-        say(byDictation ? "⇧ and move draws · fn sends" : "⇧ and move draws · ⌥⇧S sends", startedAt: zero)
+        say(Self.drawsLine(byDictation: byDictation), startedAt: zero)
         if byDictation { sendBefore() }
         observeWindow()
         picture("start", after: 0.3)
@@ -973,13 +995,9 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         pill.mind = pinned?.mind
         pill.startedAt = startedAt
         pill.progress = progress
-        let pill = self.pill
-        Pill.shared.show(
-            .capture, width: CapturePillView.width(of: pill), on: screen, takesClicks: true,
-            view: CapturePillView(
-                pill: pill,
-                send: { [weak self] in self?.send() },
-                discard: { [weak self] in Task { @MainActor in await self?.end(send: false) } }))
+        pill.send = { [weak self] in self?.send() }
+        pill.discard = { [weak self] in Task { @MainActor in await self?.end(send: false) } }
+        Pill.shared.show(.capture, width: pill.width, on: screen, takesClicks: true)
         guard let seconds else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             // a newer line stays
@@ -993,23 +1011,12 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     }
 }
 
-struct CapturePillView: View {
+/// The capture's row of the one pill (`PillView`): the face, the dot and the clock while it
+/// records, the line, the bar while it is sent, Discard and Send.
+struct CapturePillRow: View {
     @ObservedObject var pill: CapturePill
-    let send: () -> Void
-    let discard: () -> Void
     /// A drawing's clock: the time since the start at that moment, with no timer.
     var now: Date?
-
-    static let height = Pill.height
-
-    /// Room for the dot, the clock and the two buttons while it records, the face, the bar, the
-    /// words: at least a dictation's width, so that a dictation that becomes a capture keeps its size.
-    static func width(of pill: CapturePill) -> CGFloat {
-        let controls: CGFloat = pill.startedAt == nil ? 60 : 250
-        let face: CGFloat = pill.mind == nil ? 0 : 26
-        let bar: CGFloat = pill.progress == nil ? 0 : 110
-        return min(max(controls + face + bar + CGFloat(pill.text.count * 8), DictationPill.width), 760)
-    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -1033,18 +1040,12 @@ struct CapturePillView: View {
             }
             if pill.startedAt != nil {
                 Spacer(minLength: 0)
-                Button("Discard", action: discard).buttonStyle(FillButtonStyle()).accessibilityIdentifier("capture.discard")
-                Button("Send", action: send).buttonStyle(FillButtonStyle(prominent: true)).accessibilityIdentifier("capture.send")
+                Button("Discard", action: pill.discard).buttonStyle(FillButtonStyle()).accessibilityIdentifier("capture.discard")
+                Button("Send", action: pill.send).buttonStyle(FillButtonStyle(prominent: true)).accessibilityIdentifier("capture.send")
             }
         }
-        .font(.system(size: Theme.Size.pillText))
-        .foregroundStyle(Theme.t1)
         .padding(.leading, pill.mind == nil ? 15 : 7)
         .padding(.trailing, pill.startedAt == nil ? 15 : 5)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // the dictation's capsule: the same pill
-        .background(Theme.surface, in: Pill.shape)
-        .overlay(Pill.shape.strokeBorder(Theme.edge, lineWidth: 1))
     }
 }
 
@@ -1097,22 +1098,23 @@ private final class InkView: NSView {
     }
 }
 
-extension CapturePillView {
+extension CapturePill {
     /// The pill while a capture records, 15 s after its start, with the last words heard, light and
     /// dark: `capture-pill-<tone>.png` in `folder` (`--render-capture <folder>`).
     @MainActor
     static func render(to folder: URL) -> Bool {
         _ = NSApplication.shared
         Rendering.fixFaces()
-        let pill = CapturePill()
+        let shared = Pill(drawing: .capture)
+        let pill = shared.capture
         pill.text = "…and this is slow"
         pill.mind = Rendering.minds[0].mind
         pill.startedAt = Rendering.now.addingTimeInterval(-15)
         var drawn = true
         for (dark, tone) in [(false, "light"), (true, "dark")] {
             // around it, the see-through panel's margin
-            let view = CapturePillView(pill: pill, send: {}, discard: {}, now: Rendering.now)
-                .frame(width: width(of: pill), height: height)
+            let view = PillView(pill: shared, now: Rendering.now)
+                .frame(width: pill.width, height: Pill.height)
                 .padding(12)
             drawn = Rendering.png(of: view, dark: dark, to: folder.appendingPathComponent("capture-pill-\(tone).png")) && drawn
         }

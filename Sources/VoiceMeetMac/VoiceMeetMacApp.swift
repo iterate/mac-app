@@ -37,7 +37,7 @@ enum VoiceMeetMacApp {
         }
         // The capture's pill while it records, light and dark: `--render-capture <folder>`.
         if let flag = CommandLine.arguments.firstIndex(of: "--render-capture"), CommandLine.arguments.indices.contains(flag + 1) {
-            exit(CapturePillView.render(to: URL(fileURLWithPath: CommandLine.arguments[flag + 1])) ? 0 : 1)
+            exit(CapturePill.render(to: URL(fileURLWithPath: CommandLine.arguments[flag + 1])) ? 0 : 1)
         }
         // The same for the forms of the mind menu: Add a Mind, and Remove.
         if let flag = CommandLine.arguments.firstIndex(of: "--render-add-mind"), CommandLine.arguments.indices.contains(flag + 1) {

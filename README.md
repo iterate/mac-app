@@ -945,7 +945,9 @@ with a lock while it stays on and the time since the start.
 
 While a dictation stays on (fn tapped twice, or ⌥⇧D), you can switch to showing instead of
 telling. Tap **⇧** alone (down and up, with no other key in between). A capture starts at once
-on the display under the pointer ("Capture" below):
+on the display under the pointer ("Capture" below). The pill changes to the capture's row as soon as
+you let go of ⇧, before the recording runs. There is one pill and one view, and a capture's row is a
+version of a dictation's.
 - Hold ⇧ and move the pointer to draw, and click on things.
 - Your words from before the ⇧ go into the capture's transcript as its first words.
 - The next press of **fn** ends the capture and sends it.
