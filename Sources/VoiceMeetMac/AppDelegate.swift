@@ -300,7 +300,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startCapture() {
         guard #available(macOS 15.0, *) else { return log.info("capture: off, it needs macOS 15") }
         let capture = Capture()
-        capture.onChange = { [weak self] in self?.stateDidChange() }
+        capture.onChange = { [weak self] in
+            self?.dictation.captureChanged()
+            self?.stateDidChange()
+        }
         capture.allow = { [weak self] permission in self?.guide(permission) }
         // a capture hears through the one transcriber, as every feature does
         capture.transcriber = transcriber
@@ -315,6 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dictation.handToCapture = { capture.saidBefore($0) }
         dictation.captureTakesFn = { capture.takesFn }
         dictation.endCapture = { capture.endFromFn() }
+        dictation.discardCapture = { capture.discardFromEsc() }
         if let combo = choices.captureKey { register(combo, "capture", "starts and ends one", pressed: { capture.toggle() }) }
     }
 

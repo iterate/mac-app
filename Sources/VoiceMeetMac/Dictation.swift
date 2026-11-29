@@ -108,6 +108,8 @@ final class Dictation: SpeechClient {
     var handToCapture: (String) -> Bool = { _ in false }
     var captureTakesFn: () -> Bool = { false }
     var endCapture: () -> Void = {}
+    /// Esc in that capture: it ends, and nothing is sent.
+    var discardCapture: () -> Void = {}
     /// This dictation became a capture: its last words go to it, not where the cursor is.
     private var becameCapture = false
     /// The press of fn that ended a capture: its release does nothing.
@@ -204,6 +206,7 @@ final class Dictation: SpeechClient {
         // changes in place (`Pill`)
         Pill.shared.handOver(.dictation, orHideAfter: 5)
         becomeCapture()
+        keyChanged()
         // the end of the listening after the new row is on the screen
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -226,7 +229,16 @@ final class Dictation: SpeechClient {
 
     /// Esc (the tap, or `dictation.esc` on the control socket).
     func escape() {
+        if key.state == .idle, captureTakesFn() {
+            log.info("Esc: the capture is discarded")
+            return discardCapture()
+        }
         act(key.escape())
+    }
+
+    /// A capture started or ended: Esc is heard while one that a dictation became runs.
+    func captureChanged() {
+        keyChanged()
     }
 
     private func heard(_ event: FnTap.Event) {
@@ -280,7 +292,9 @@ final class Dictation: SpeechClient {
             window?.cancel()
             window = nil
         }
-        tap.want(FnTap.Interest(escape: key.state != .idle, swallowsEscape: key.isLocked, shift: key.isLocked && canBecomeCapture()))
+        // Esc in a capture that a dictation became discards it, and does not reach the app in front
+        let capture = key.state == .idle && captureTakesFn()
+        tap.want(FnTap.Interest(escape: key.state != .idle || capture, swallowsEscape: key.isLocked || capture, shift: key.isLocked && canBecomeCapture()))
     }
 
     /// Hears fn in every app: one event tap, made once macOS gives Accessibility.

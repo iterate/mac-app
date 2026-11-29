@@ -174,8 +174,13 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     private var before: String?
     private var pasted = false
 
-    /// The next press of fn ends this capture: a dictation became it.
-    var takesFn: Bool { byDictation && (phase == .starting || phase == .running) }
+    /// ⇧ asked for this capture, and its start has not run yet.
+    private var startsSoon = false
+    /// Esc came before the recording ran: it is discarded as soon as it runs.
+    private var discardsAtStart = false
+
+    /// The next press of fn ends this capture, and Esc discards it: a dictation became it.
+    var takesFn: Bool { byDictation && (startsSoon || phase == .starting || phase == .running) }
 
     /// Whether a dictation kept on can become a capture now.
     var canStartFromDictation: Bool { phase == .idle && Permission.screenRecording.isGranted }
@@ -185,6 +190,8 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     func startFromDictation() {
         guard canStartFromDictation else { return }
         byDictation = true
+        startsSoon = true
+        discardsAtStart = false
         before = nil
         pasted = false
         pinned = session
@@ -210,6 +217,13 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     private func sendBefore() {
         guard let before, !before.isEmpty else { return }
         upload(["segment": ["t": 0, "to": 0, "text": before, "words": [] as [Any], "before": true] as [String: Any]])
+    }
+
+    /// Esc, in a capture that a dictation became: end it and send nothing.
+    func discardFromEsc() {
+        guard takesFn else { return }
+        guard phase == .running else { return discardsAtStart = true }
+        Task { @MainActor in await end(send: false) }
     }
 
     /// fn, in a capture that a dictation became: end and send.
@@ -241,6 +255,9 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     // MARK: - Start
 
     private func start() async {
+        startsSoon = false
+        // a start that did not run says so too: the dictation stops hearing Esc for it
+        defer { if phase == .idle { onChange() } }
         guard phase == .idle else { return }
         guard Permission.screenRecording.isGranted else { return allow(.screenRecording) }
         // from here a press does nothing until the capture runs, or did not start
@@ -351,6 +368,11 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         self.timer = timer
         log.info("capture \(id) starts on \"\(screen.localizedName)\", \(configuration(of: screen)), voice \(hears ? "on" : AppEnvironment.current.hasOwnHome ? "off: a home of its own" : "off: no Microphone permission")")
         onChange()
+        // Esc came while it started
+        if discardsAtStart {
+            discardsAtStart = false
+            await end(send: false)
+        }
     }
 
     /// This app's windows that the movie and the pictures show: the ink's alone.

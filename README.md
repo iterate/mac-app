@@ -950,7 +950,7 @@ you let go of ⇧, before the recording runs. There is one pill and one view, an
 version of a dictation's.
 - Hold ⇧ and move the pointer to draw, and click on things.
 - Your words from before the ⇧ go into the capture's transcript as its first words.
-- The next press of **fn** ends the capture and sends it.
+- The next press of **fn** ends the capture and sends it. **Esc** ends it and sends nothing (it does not reach the app in front).
 - The capture's text (its id and `itx.getScrawl`) is written where the cursor is, and it also
   stays on the clipboard. ⌥⇧S ends it too.
 
