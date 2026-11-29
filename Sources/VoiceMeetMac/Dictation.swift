@@ -101,10 +101,12 @@ final class Dictation: SpeechClient {
     var allow: (Permission) -> Void = { _ in }
     var onChange: () -> Void = {}
     /// A dictation kept on becomes a capture (README, "Dictation becomes a capture"): whether one
-    /// can start now, its start, the words said before it (true: the capture took them), and the
-    /// capture's hold of the next press of fn, which ends it.
+    /// can start now, what it makes ready while a dictation is kept on (true) and drops after
+    /// (false), its start at the time of the ⇧, the words said before it (true: the capture took
+    /// them), and the capture's hold of the next press of fn, which ends it.
     var canBecomeCapture: () -> Bool = { false }
-    var becomeCapture: () -> Void = {}
+    var prepareCapture: (Bool) -> Void = { _ in }
+    var becomeCapture: (Date) -> Void = { _ in }
     var handToCapture: (String) -> Bool = { _ in false }
     var captureTakesFn: () -> Bool = { false }
     var endCapture: () -> Void = {}
@@ -194,18 +196,19 @@ final class Dictation: SpeechClient {
         act(down ? key.down(.fn, at: time) : key.up(at: time))
     }
 
-    /// ⇧ alone, tapped while the dictation is kept on (`dictation.shift` on the control socket):
-    /// it becomes a capture. The capture starts at once; the words so far go into it as its first.
-    func shiftTapped() {
+    /// ⇧ down alone while the dictation is kept on (`dictation.shift` on the control socket): it
+    /// becomes a capture, in this pass: the ⇧ held draws at once. The words so far go into it as
+    /// its first. `at`: when the tap heard ⇧.
+    func shiftDown(at time: Date = Date()) {
         guard key.isLocked, isRunning, canBecomeCapture() else { return }
-        log.info("⇧: the dictation becomes a capture")
         becameCapture = true
-        key.ended()
-        keyChanged()
-        // the pill stays until the capture draws in it, which it does at once: one pill, whose row
+        // the ink first, before anything else here
+        becomeCapture(time)
+        // the pill stays until the capture draws in it, a moment later: one pill, whose row
         // changes in place (`Pill`)
         Pill.shared.handOver(.dictation, orHideAfter: 5)
-        becomeCapture()
+        log.info("⇧: the dictation becomes a capture")
+        key.ended()
         keyChanged()
         // the end of the listening after the new row is on the screen
         DispatchQueue.main.async { [weak self] in
@@ -248,7 +251,7 @@ final class Dictation: SpeechClient {
             guard Choices.shared.dictationOnFn || key.state != .idle else { return }
             fnChanged(down: down, at: time)
         case .escape: escape()
-        case .shiftTapped: shiftTapped()
+        case .shiftDown(let time): shiftDown(at: time)
         case .otherKey:
             if key.wantsOtherKeys { log.info("fn with another key: a combination, the dictation ends") }
             act(key.otherKey())
@@ -294,7 +297,10 @@ final class Dictation: SpeechClient {
         }
         // Esc in a capture that a dictation became discards it, and does not reach the app in front
         let capture = key.state == .idle && captureTakesFn()
-        tap.want(FnTap.Interest(escape: key.state != .idle || capture, swallowsEscape: key.isLocked || capture, shift: key.isLocked && canBecomeCapture()))
+        let canBecome = key.isLocked && canBecomeCapture()
+        tap.want(FnTap.Interest(escape: key.state != .idle || capture, swallowsEscape: key.isLocked || capture, shift: canBecome))
+        // the ink's window and the screen's list, ready before the ⇧
+        prepareCapture(canBecome && isRunning)
     }
 
     /// Hears fn in every app: one event tap, made once macOS gives Accessibility.

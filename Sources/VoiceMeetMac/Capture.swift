@@ -50,32 +50,60 @@ final class CapturePill: ObservableObject {
 /// capture holds that bridge until it is sent, so it ends on its own mind after a switch.
 @available(macOS 15.0, *)
 @MainActor
-final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutputDelegate {
-    /// The voice, while the capture runs: the microphone's sound into the recognizer, with its time
-    /// from the capture's start. Used on the voice's queue alone.
+final class Capture: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
+    /// The voice, while the capture is on: the app's one microphone stream (`MicStream`, the
+    /// dictation's own), into the recognizer with its time from the capture's start and into
+    /// `voice.m4a`. No second microphone opens, so a dictation that becomes a capture hears on with
+    /// no gap. Used on its queue alone.
     private final class Voice: @unchecked Sendable {
         let queue = DispatchQueue(label: "com.iterate.capture.voice")
-        var recognizer: SpeechListening?
-        /// The capture's start on the host clock, which the stream's buffers are stamped with.
-        var zero = CMTime.zero
-        private let audio = SpeechAudio()
-        /// The format of the last buffer: the stream's buffers all have one, made once.
-        private var format: (description: CMFormatDescription, format: AVAudioFormat)?
+        private var recognizer: SpeechListening?
+        /// The capture's start, in Unix seconds: the clock of the ink and the clicks.
+        private var zero: Double = 0
+        private var url: URL?
+        private var file: AVAudioFile?
+        /// When the file's first sample was heard, in ms from the start, and how many it has.
+        private var firstMs = 0
+        private var written = 0
+        private static let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(SpeechStretch.rate), channels: 1, interleaved: false)!
 
-        func take(_ sampleBuffer: CMSampleBuffer) {
-            guard let recognizer, let description = sampleBuffer.formatDescription else { return }
-            if format.map({ !CFEqual($0.description, description) }) ?? true {
-                format = (description, AVAudioFormat(cmAudioFormatDescription: description))
+        func begin(zero: Double, url: URL, recognizer: SpeechListening) {
+            self.zero = zero
+            self.url = url
+            self.recognizer = recognizer
+            file = nil
+            written = 0
+        }
+
+        func take(_ frame: MicFrame) {
+            guard let recognizer else { return }
+            let seconds = frame.time - zero
+            // a frame heard a moment before the press counts from the start
+            recognizer.push(frame.samples, at: seconds > -1 && seconds < Capture.maximumSeconds + 60 ? max(0, seconds) : nil)
+            write(frame.samples, at: seconds)
+        }
+
+        private func write(_ samples: [Float], at seconds: Double) {
+            guard let url, !samples.isEmpty else { return }
+            if file == nil {
+                let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Self.format.sampleRate, AVNumberOfChannelsKey: 1]
+                file = try? AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+                guard file != nil else { return self.url = nil }
+                firstMs = max(0, Int(seconds * 1000))
             }
-            guard let format = format?.format else { return }
-            let seconds = (sampleBuffer.presentationTimeStamp - zero).seconds
-            try? sampleBuffer.withAudioBufferList { list, _ in
-                guard let sound = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: list.unsafePointer) else { return }
-                let samples = audio.samples(of: sound)
-                guard !samples.isEmpty else { return }
-                // a stamp that is not of the capture's clock gives no time: the samples follow on
-                recognizer.push(samples, at: seconds.isFinite && seconds >= 0 && seconds < Capture.maximumSeconds + 60 ? seconds : nil)
-            }
+            guard let file, let buffer = AVAudioPCMBuffer(pcmFormat: Self.format, frameCapacity: AVAudioFrameCount(samples.count)) else { return }
+            buffer.frameLength = AVAudioFrameCount(samples.count)
+            samples.withUnsafeBufferPointer { buffer.floatChannelData![0].update(from: $0.baseAddress!, count: samples.count) }
+            if (try? file.write(from: buffer)) != nil { written += samples.count }
+        }
+
+        /// The voice ends: the file is closed. Its time in ms from the start, or nil with no sound.
+        func close() -> (from: Int, to: Int)? {
+            recognizer = nil
+            url = nil
+            defer { file = nil }
+            guard file != nil, written > 0 else { return nil }
+            return (firstMs, firstMs + written * 1000 / SpeechStretch.rate)
         }
     }
 
@@ -85,8 +113,9 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
 
     /// Where the capture is: one at a time.
     private var phase = CapturePhase.idle
-    /// It records now: from its first frame to the press that ends it.
-    var isRunning: Bool { phase == .running }
+    /// It is on: from the press that starts it (the ink and the clicks at once, the movie a moment
+    /// later) to the press that ends it.
+    var isRunning: Bool { phase.isOn }
     /// The last capture's outcome, for the panel.
     private(set) var lastLine: String?
     /// The last capture failed: the panel draws its line in orange.
@@ -153,8 +182,21 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         var click: CGPoint?
         var on: [String: Any]?
     }
-    /// ⇧ is still down from ⌥⇧S at the start: ink waits until ⇧ was let go once.
+    /// ⇧ alone is held: its way is a stroke. Each hold of ⇧ arms it at its press; ⌘, ⌥ or ⌃
+    /// during the hold (⌥⇧S itself) disarms it until ⇧ is let go.
     private var isInkArmed = false
+    /// ⇧ was down at the last modifier change.
+    private var shiftHeld = false
+    /// When the press that started it came, and whether its first ink point came yet: for the log.
+    private var pressedAt = Date()
+    private var firstInk = true
+    /// The ms from the start at which the movie's first frame came (`movie` in `capture.json`).
+    private var movieAt = 0
+    /// An end asked for while the movie opens: whether it sends. It comes once the movie runs.
+    private var pendingEnd: Bool?
+    private var voiceSubscription: MicSubscription?
+    /// The voice file's time, once the voice ended.
+    private var voiceSpan: (from: Int, to: Int)?
     private var trees = 0
     private var windowKey = ""
     private var overlay: NSPanel?
@@ -174,29 +216,20 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     private var before: String?
     private var pasted = false
 
-    /// ⇧ asked for this capture, and its start has not run yet.
-    private var startsSoon = false
-    /// Esc came before the recording ran: it is discarded as soon as it runs.
-    private var discardsAtStart = false
-
     /// The next press of fn ends this capture, and Esc discards it: a dictation became it.
-    var takesFn: Bool { byDictation && (startsSoon || phase == .starting || phase == .running) }
+    var takesFn: Bool { byDictation && phase.isOn }
 
     /// Whether a dictation kept on can become a capture now.
     var canStartFromDictation: Bool { phase == .idle && Permission.screenRecording.isGranted }
 
-    /// ⇧ in a dictation kept on: a capture starts at once, and its row is in the pill before the
-    /// recording runs.
-    func startFromDictation() {
+    /// ⇧ down in a dictation kept on, `at` the time the tap heard it: the capture is on in this
+    /// pass, and the ⇧ held draws.
+    func startFromDictation(at pressed: Date) {
         guard canStartFromDictation else { return }
         byDictation = true
-        startsSoon = true
-        discardsAtStart = false
         before = nil
         pasted = false
-        pinned = session
-        say(Self.drawsLine(byDictation: true), startedAt: Date())
-        Task { @MainActor in await start() }
+        begin(at: pressed)
     }
 
     /// The pill's line while a capture records.
@@ -209,7 +242,7 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     func saidBefore(_ text: String) -> Bool {
         guard takesFn || (byDictation && phase == .ending) else { return false }
         before = text
-        if phase == .running || phase == .ending { sendBefore() }
+        sendBefore()
         return true
     }
 
@@ -222,14 +255,19 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     /// Esc, in a capture that a dictation became: end it and send nothing.
     func discardFromEsc() {
         guard takesFn else { return }
-        guard phase == .running else { return discardsAtStart = true }
-        Task { @MainActor in await end(send: false) }
+        finish(send: false)
     }
 
     /// fn, in a capture that a dictation became: end and send.
     func endFromFn() {
-        guard byDictation, phase == .running else { return }
-        Task { @MainActor in await end(send: true) }
+        guard takesFn else { return }
+        finish(send: true)
+    }
+
+    /// The end, now, or once the movie runs when it still opens.
+    private func finish(send: Bool) {
+        if phase == .opening { return pendingEnd = send }
+        Task { @MainActor in await end(send: send) }
     }
 
     /// For `ui.state` on the control socket.
@@ -246,90 +284,88 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         switch phase.toggle {
         case .start:
             byDictation = false
-            Task { @MainActor in await start() }
-        case .end: Task { @MainActor in await end(send: true) }
+            begin(at: Date())
+        case .end: finish(send: true)
         case .nothing: log.info("capture: \(phase), the key waits")
         }
     }
 
     // MARK: - Start
 
-    private func start() async {
-        startsSoon = false
-        // a start that did not run says so too: the dictation stops hearing Esc for it
-        defer { if phase == .idle { onChange() } }
+    /// The ink's window, made while a dictation is kept on and ordered out: a ⇧ only orders it in.
+    private var prepared: (overlay: NSPanel, ink: InkView, display: CGDirectDisplayID)?
+    /// The list of the screen's windows and apps, fetched while a dictation is kept on.
+    private var preparedContent: (content: SCShareableContent, at: Date)?
+
+    /// While a dictation is kept on (`wanted`): the ink's window for the display under the pointer,
+    /// and the screen's list. No stream runs before the ⇧: a dictation alone shows no recording.
+    /// Not wanted: both go.
+    func prepare(_ wanted: Bool) {
+        guard phase == .idle else { return }
+        guard wanted, Permission.screenRecording.isGranted, let screen = Self.screenUnderPointer, let display = Self.displayID(of: screen) else {
+            prepared = nil
+            preparedContent = nil
+            return
+        }
+        if prepared?.display != display { prepared = makeOverlay(on: screen).map { ($0.overlay, $0.ink, display) } }
+        guard preparedContent.map({ Date().timeIntervalSince($0.at) > Self.contentKeeps }) ?? true else { return }
+        preparedContent = nil
+        Task { @MainActor in
+            // its own windows too, ordered out: the movie's filter keeps the ink's
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false), self.prepared != nil, self.phase == .idle else { return }
+            self.preparedContent = (content, Date())
+        }
+    }
+
+    /// The screen's list is used for this long: an app opened later is left out of the movie by
+    /// a fresh one (`refilter`).
+    private static let contentKeeps = 3.0
+
+    private static var screenUnderPointer: NSScreen? {
+        let pointer = NSEvent.mouseLocation
+        return NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+    }
+
+    private static func displayID(of screen: NSScreen) -> CGDirectDisplayID? {
+        screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
+    }
+
+    /// The capture is on, in this pass and before any wait. On the way from the press to the
+    /// first ink point there is only this: the ink's window (made ahead) in front, the ink armed
+    /// with the pointer's place as its first point, drawn and flushed, and the pointer watched.
+    /// Everything else (the pill, the voice, the uploader, the folder, the movie) comes in the
+    /// main queue's next turn, and nothing waits for the movie. `pressed`: when the key came.
+    private func begin(at pressed: Date) {
         guard phase == .idle else { return }
         guard Permission.screenRecording.isGranted else { return allow(.screenRecording) }
-        // from here a press does nothing until the capture runs, or did not start
-        phase = .starting
-        defer {
-            if phase == .starting {
-                phase = .idle
-                byDictation = false
-                // the row shown at ⇧ goes, unless a failure's line took it
-                if pill.startedAt != nil { Pill.shared.hide(.capture) }
-            }
-        }
-        let status = AVCaptureDevice.authorizationStatus(for: .audio)
-        var microphone = CapturePhase.microphone(hasOwnHome: AppEnvironment.current.hasOwnHome, isAuthorized: status == .authorized, isUndetermined: status == .notDetermined)
-        if microphone == .ask { microphone = await AVCaptureDevice.requestAccess(for: .audio) ? .on : .off }
-        let hears = microphone == .on
-        // the display under the pointer
-        let pointer = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main,
-            let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-        else { return }
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: "-", with: "").replacingOccurrences(of: ":", with: "")
-        id = "\(stamp)-\(String(format: "%04x", UInt16.random(in: 0...UInt16.max)))"
-        pinned = session
-        folder = Self.folder.appendingPathComponent(id)
-        // A capture stays on this Mac for an agent here to read, for 7 days.
-        for old in (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
-            if let changed = try? old.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, changed < Date().addingTimeInterval(-7 * 86_400) {
-                try? FileManager.default.removeItem(at: old)
-            }
-        }
-        // the ink's window first: the movie shows it, and of this app's windows it alone
-        showOverlay(on: screen)
-        do {
-            try FileManager.default.createDirectory(at: folder.appendingPathComponent("pictures"), withIntermediateDirectories: true)
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-                hideOverlay()
-                return fail("That display is not connected.")
-            }
-            let filter = Screen.filter(of: display, in: content, onlyOwn: ownWindows)
-            let configuration = SCStreamConfiguration()
-            // a small movie: the pictures are the sharp part
-            let scale = min(CGFloat(filter.pointPixelScale), 1600 / filter.contentRect.width)
-            configuration.width = Int(filter.contentRect.width * scale)
-            configuration.height = Int(filter.contentRect.height * scale)
-            configuration.minimumFrameInterval = CMTime(value: 1, timescale: 10)
-            configuration.showsCursor = true
-            configuration.captureMicrophone = hears
-            let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
-            let recording = SCRecordingOutputConfiguration()
-            recording.outputURL = folder.appendingPathComponent("screen.mp4")
-            recording.outputFileType = .mp4
-            recording.videoCodecType = .hevc
-            let output = SCRecordingOutput(configuration: recording, delegate: self)
-            try stream.addRecordingOutput(output)
-            if configuration.captureMicrophone { try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: voice.queue) }
-            try await stream.startCapture()
-            self.stream = stream
-            self.recording = ObjectIdentifier(output)
-        } catch {
-            hideOverlay()
-            return fail("The recording did not start: \(AppLog.describe(error))")
-        }
+        guard let screen = Self.screenUnderPointer, let displayID = Self.displayID(of: screen) else { return onChange() }
+        let ready = prepared.flatMap { $0.display == displayID ? ($0.overlay, $0.ink) : nil } ?? makeOverlay(on: screen)
+        prepared = nil
+        guard let ready else { return onChange() }
+        phase = .opening
+        pressedAt = pressed
+        zero = pressed
         self.screen = screen
         self.displayID = displayID
-        zero = Date()
-        startVoice(isOn: hears)
+        firstInk = true
+        overlay = ready.0
+        ink = ready.1
+        OffScreen.orderFront(ready.0) { ready.0.orderFrontRegardless() }
+        // a ⇧ held since the press draws at once (a dictation's); ⌥⇧S's waits for a ⇧ of its own
+        let flags = NSEvent.modifierFlags.intersection([.shift, .option, .command, .control])
+        shiftHeld = flags.contains(.shift)
+        isInkArmed = flags == .shift
+        if isInkArmed { addInkPoint() }
+        ready.1.displayIfNeeded()
+        CATransaction.flush()
+        let inFront = Self.ms(since: pressed)
+        watch()
+        id = "\(Self.stamp.string(from: pressed).replacingOccurrences(of: "-", with: "").replacingOccurrences(of: ":", with: ""))-\(String(format: "%04x", UInt16.random(in: 0...UInt16.max)))"
+        folder = Self.folder.appendingPathComponent(id)
+        pinned = session
         observations = []
         pictures = 0
         lastPictureAt = .distantPast
-        startUploader()
         marks = 0
         panels = []
         panelsAsked = 0
@@ -337,25 +373,65 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         trees = 0
         windowKey = ""
         isReadingWindow = false
-        phase = .running
-        isInkArmed = false
+        movieAt = 0
+        pendingEnd = nil
+        voiceSpan = nil
+        let capture = id
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.id == capture, self.isRunning else { return }
+                self.settle(on: screen, pressed: pressed, inFront: inFront)
+            }
+        }
+    }
+
+    private static let stamp = ISO8601DateFormatter()
+
+    /// The rest of the start, after the ink is on: the pill, the voice, the uploader, the window in
+    /// front, the first picture, then the movie and the old captures' cleanup off the main actor's way.
+    private func settle(on screen: NSScreen, pressed: Date, inFront: Int) {
+        try? FileManager.default.createDirectory(at: folder.appendingPathComponent("pictures"), withIntermediateDirectories: true)
         say(Self.drawsLine(byDictation: byDictation), startedAt: zero)
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        let microphone = CapturePhase.microphone(hasOwnHome: AppEnvironment.current.hasOwnHome, isAuthorized: status == .authorized, isUndetermined: status == .notDetermined)
+        startVoice(microphone)
+        startUploader()
         if byDictation { sendBefore() }
         observeWindow()
         picture("start", after: 0.3)
+        let content = preparedContent.flatMap { Date().timeIntervalSince($0.at) <= Self.contentKeeps ? $0.content : nil }
+        preparedContent = nil
+        Task { @MainActor in await openMovie(content: content) }
+        log.info("capture \(id) is on: the ink's window in front \(inFront) ms after the press (\(isInkArmed ? "⇧ draws" : "⇧ waits")), the rest at \(Self.ms(since: pressed)) ms, on \"\(screen.localizedName)\", \(configuration(of: screen)), voice \(microphone == .off ? AppEnvironment.current.hasOwnHome ? "off: a home of its own" : "off: no Microphone permission" : "from the app's microphone")")
+        onChange()
+        // A capture stays on this Mac for an agent here to read, for 7 days: the old ones go, off the start's way.
+        let folder = Self.folder
+        Task.detached(priority: .utility) {
+            for old in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+                if let changed = try? old.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, changed < Date().addingTimeInterval(-7 * 86_400) {
+                    try? FileManager.default.removeItem(at: old)
+                }
+            }
+        }
+    }
+
+    private static func ms(since date: Date) -> Int { Int(Date().timeIntervalSince(date) * 1000) }
+
+    /// The pointer, the clicks, ⇧, the apps that open and the tick, while the capture is on.
+    private func watch() {
         clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
             MainActor.assumeIsolated { self?.clicked() }
         }
-        // Ink needs no button: while ⇧ alone is down, the pointer's way is a stroke.
+        // Ink needs no button: while ⇧ alone is held, the pointer's way is a stroke.
         moveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] event in
             let flags = event.modifierFlags.intersection([.shift, .option, .command, .control])
-            MainActor.assumeIsolated { self?.moved(isInk: flags == .shift, isShiftUp: !flags.contains(.shift)) }
+            MainActor.assumeIsolated { self?.moved(flags) }
         }
-        // a stroke ends when ⇧ is let go (macOS tells a global monitor so with Accessibility; the
-        // tick looks once a second too)
+        // a hold of ⇧ starts a stroke at its press and ends it at its release (macOS tells a global
+        // monitor so with Accessibility; each move and the tick look too)
         flagsMonitor = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            let isShiftUp = !event.modifierFlags.contains(.shift)
-            MainActor.assumeIsolated { if isShiftUp { self?.shiftUp() } }
+            let flags = event.modifierFlags.intersection([.shift, .option, .command, .control])
+            MainActor.assumeIsolated { self?.modifiersChanged(flags) }
         }
         launches = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
             let bundle = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.bundleIdentifier
@@ -366,13 +442,82 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         timer.tolerance = 0.2
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        log.info("capture \(id) starts on \"\(screen.localizedName)\", \(configuration(of: screen)), voice \(hears ? "on" : AppEnvironment.current.hasOwnHome ? "off: a home of its own" : "off: no Microphone permission")")
-        onChange()
-        // Esc came while it started
-        if discardsAtStart {
-            discardsAtStart = false
-            await end(send: false)
+    }
+
+    /// The monitors, the tick and the ink's window go.
+    private func unwatch() {
+        timer?.invalidate()
+        timer = nil
+        for monitor in [clickMonitor, moveMonitor, flagsMonitor] { if let monitor { NSEvent.removeMonitor(monitor) } }
+        clickMonitor = nil
+        moveMonitor = nil
+        flagsMonitor = nil
+        if let launches { NSWorkspace.shared.notificationCenter.removeObserver(launches) }
+        launches = nil
+        hideOverlay()
+    }
+
+    /// The movie of the display, after the capture is on: the screen's list (the one fetched ahead
+    /// when it is fresh), the filter, the stream. Its first frame's time is `movie` in `capture.json`.
+    private func openMovie(content prepared: SCShareableContent?) async {
+        let capture = id, displayID = displayID
+        do {
+            var content = prepared
+            if content == nil { content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) }
+            guard capture == id, phase == .opening else { return }
+            guard let content, let display = content.displays.first(where: { $0.displayID == displayID }) else { return abandon("That display is not connected.") }
+            let listed = Self.ms(since: pressedAt)
+            let filter = Screen.filter(of: display, in: content, onlyOwn: ownWindows)
+            let configuration = SCStreamConfiguration()
+            // a small movie: the pictures are the sharp part
+            let scale = min(CGFloat(filter.pointPixelScale), 1600 / filter.contentRect.width)
+            configuration.width = Int(filter.contentRect.width * scale)
+            configuration.height = Int(filter.contentRect.height * scale)
+            configuration.minimumFrameInterval = CMTime(value: 1, timescale: 10)
+            configuration.showsCursor = true
+            let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
+            let recording = SCRecordingOutputConfiguration()
+            recording.outputURL = folder.appendingPathComponent("screen.mp4")
+            recording.outputFileType = .mp4
+            recording.videoCodecType = .hevc
+            let output = SCRecordingOutput(configuration: recording, delegate: self)
+            try stream.addRecordingOutput(output)
+            try await stream.startCapture()
+            guard capture == id, phase == .opening else {
+                try? await stream.stopCapture()
+                return
+            }
+            self.stream = stream
+            self.recording = ObjectIdentifier(output)
+            phase = .running
+            movieAt = now
+            observe("movie", at: movieAt, ["file": "screen.mp4"])
+            log.info("capture \(id): the movie runs \(movieAt) ms after the press (the screen's list at \(listed) ms, \(prepared == nil ? "fetched now" : "fetched ahead"))")
+            // an app opened since the list was fetched ahead is left out too
+            if prepared != nil { refilter() }
+            onChange()
+        } catch {
+            guard capture == id, phase == .opening else { return }
+            return abandon("The recording did not start: \(AppLog.describe(error))")
         }
+        if let send = pendingEnd {
+            pendingEnd = nil
+            await end(send: send)
+        }
+    }
+
+    /// The movie did not open: the capture ends, and nothing is sent.
+    private func abandon(_ reason: String) {
+        unwatch()
+        voiceSubscription?.cancel()
+        voiceSubscription = nil
+        _ = endVoice(send: false)
+        upload(["discard": true])
+        bridge = nil
+        phase = .idle
+        byDictation = false
+        pendingEnd = nil
+        fail(reason)
     }
 
     /// This app's windows that the movie and the pictures show: the ink's alone.
@@ -410,16 +555,24 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     /// Once a second: ⇧ let go with no event seen, the window in front, the longest capture's end.
     private func tick() {
         guard isRunning else { return }
-        if !NSEvent.modifierFlags.contains(.shift) { shiftUp() }
+        modifiersChanged(NSEvent.modifierFlags.intersection([.shift, .option, .command, .control]))
         observeWindow()
         if Date().timeIntervalSince(zero) > Self.maximumSeconds { toggle() }
     }
 
-    /// ⇧ is up: a stroke ends, and the next ⇧ draws.
-    private func shiftUp() {
+    /// The modifiers now (⇧, ⌘, ⌥, ⌃): a hold of ⇧ alone starts a stroke at its press; its release
+    /// or a chord ends it, and a chord disarms the ink until ⇧ is let go.
+    private func modifiersChanged(_ flags: NSEvent.ModifierFlags) {
         guard isRunning else { return }
+        let held = flags.contains(.shift)
+        defer { shiftHeld = held }
+        guard held, flags == .shift else {
+            isInkArmed = false
+            return endStroke()
+        }
+        guard !shiftHeld else { return }
         isInkArmed = true
-        endStroke()
+        addInkPoint()
     }
 
     /// A new observation when the app in front, its window's title or its page changes. The app
@@ -452,13 +605,24 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         }
     }
 
-    /// The pointer moved. With ⇧ down it draws; a stroke ends when ⇧ is let go.
-    private func moved(isInk: Bool, isShiftUp: Bool) {
+    /// The pointer moved, with these modifiers. With ⇧ alone held (and armed) it draws.
+    private func moved(_ flags: NSEvent.ModifierFlags) {
         guard isRunning else { return }
-        if isShiftUp { isInkArmed = true }
+        modifiersChanged(flags)
+        guard isInkArmed else { return endStroke() }
+        addInkPoint()
+    }
+
+    /// The pointer's place, as a point of the stroke that runs (a new one when none runs).
+    private func addInkPoint() {
         let point = NSEvent.mouseLocation
-        guard isInk, isInkArmed, let screen, screen.frame.contains(point) else { return endStroke() }
+        guard let screen, screen.frame.contains(point) else { return endStroke() }
         ink?.add(x: point.x - screen.frame.minX, y: screen.frame.maxY - point.y, t: now)
+        if firstInk {
+            firstInk = false
+            let ms = Self.ms(since: pressedAt), capture = id
+            DispatchQueue.main.async { [weak self] in self?.log.info("capture \(capture): the first ink point \(ms) ms after the press") }
+        }
     }
 
     /// A mark from a script on this Mac: the same stroke as one by hand.
@@ -497,7 +661,7 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     /// The picture is taken by ScreenCaptureKit, and made a JPEG and written off the main actor.
     private func takePicture(_ file: String, _ reason: String, of capture: String, panel: Panel? = nil) async {
         let t = now
-        guard phase == .running || phase == .ending, capture == id,
+        guard phase.isOn || phase == .ending, capture == id,
             let image = try? await Screen.image(of: displayID, maxWidth: 2_000, onlyOwn: ownWindows)
         else { return }
         let url = folder.appendingPathComponent(file)
@@ -669,15 +833,7 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
             // The text is on the clipboard now: nothing below is waited for.
             if (try? writeManifest(durationMs: durationMs)) != nil { upload(["copy": true]) }
         }
-        timer?.invalidate()
-        timer = nil
-        for monitor in [clickMonitor, moveMonitor, flagsMonitor] { if let monitor { NSEvent.removeMonitor(monitor) } }
-        clickMonitor = nil
-        moveMonitor = nil
-        flagsMonitor = nil
-        if let launches { NSWorkspace.shared.notificationCenter.removeObserver(launches) }
-        launches = nil
-        hideOverlay()
+        unwatch()
         onChange()
         if let stream {
             // the movie is whole once its recording output says so; a stream that fails says it
@@ -765,26 +921,16 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         } catch {
             log.error("capture \(id): screen.mp4 does not read: \(AppLog.describe(error))")
         }
-        if let movieMs {
-            observe("screen", at: 0, ["to": movieMs, "file": "screen.mp4"])
-            let voice = folder.appendingPathComponent("voice.m4a")
-            do {
-                if !(try await movie.loadTracks(withMediaType: .audio)).isEmpty, let export = AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetAppleM4A) {
-                    try await export.export(to: voice, as: .m4a)
-                    observe("voice", at: 0, ["to": movieMs, "file": "voice.m4a"])
-                }
-            } catch {
-                try? FileManager.default.removeItem(at: voice)
-                log.error("capture \(id): voice.m4a was not cut out of the movie: \(AppLog.describe(error))")
-            }
-        }
+        // the movie starts a moment after the capture: its frames count from `movieAt`
+        if let movieMs { observe("screen", at: movieAt, ["to": movieAt + movieMs, "file": "screen.mp4"]) }
+        if let voiceSpan { observe("voice", at: voiceSpan.from, ["to": voiceSpan.to, "file": "voice.m4a"]) }
         do {
-            try writeManifest(durationMs: movieMs ?? durationMs)
+            try writeManifest(durationMs: max(durationMs, movieAt + (movieMs ?? 0)))
         } catch {
             log.error("capture \(id): capture.json was not written: \(AppLog.describe(error))")
             return false
         }
-        log.info("capture \(id): \((movieMs ?? durationMs) / 1000) s, \(observations.count) observations, \(pictures) pictures, \(marks) marks")
+        log.info("capture \(id): \(durationMs / 1000) s, \(observations.count) observations, \(pictures) pictures, \(marks) marks")
         return true
     }
 
@@ -850,12 +996,24 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
 
     /// The listening of the capture's voice, from its start: the transcriber's, with the word list
     /// of the capture's mind. Each final segment goes to the uploader at once.
-    private func startVoice(isOn: Bool) {
+    private func startVoice(_ microphone: CapturePhase.Microphone) {
         segmentsSent = 0
         isVoiceDone = false
         recognizer = nil
-        let host = CMClockGetTime(CMClockGetHostTimeClock())
-        guard isOn, let transcriber else { return voice.queue.async { [voice] in voice.recognizer = nil } }
+        voiceSubscription?.cancel()
+        voiceSubscription = nil
+        switch microphone {
+        case .off: return
+        case .ask:
+            // macOS asks the person; the voice starts when they allow it
+            let capture = id
+            AVCaptureDevice.requestAccess(for: .audio) { isGranted in
+                DispatchQueue.main.async { MainActor.assumeIsolated { [weak self] in if isGranted, let self, self.id == capture, self.isRunning { self.startVoice(.on) } } }
+            }
+            return
+        case .on: break
+        }
+        guard let transcriber else { return }
         let capture = id
         let (recognizer, model) = transcriber.listening(.capture, words: words(pinned?.mind)) { [weak self] event in
             DispatchQueue.main.async { MainActor.assumeIsolated { if self?.id == capture { self?.heard(event) } } }
@@ -863,9 +1021,18 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         heardBy = model.id
         self.recognizer = recognizer
         recognizer.start()
-        voice.queue.async { [voice] in
-            voice.zero = host
-            voice.recognizer = recognizer
+        let voice = self.voice, zero = self.zero.timeIntervalSince1970, url = folder.appendingPathComponent("voice.m4a")
+        voice.queue.async { voice.begin(zero: zero, url: url, recognizer: recognizer) }
+        do {
+            // the one microphone stream: a dictation's, when one becomes this capture, so no device opens again
+            voiceSubscription = try MicStream.shared.listen { [weak self] event in
+                switch event {
+                case .frame(let frame): voice.queue.async { voice.take(frame) }
+                case .failed(let reason): DispatchQueue.main.async { MainActor.assumeIsolated { self?.log.error("capture \(capture): the microphone: \(reason)") } }
+                }
+            }
+        } catch {
+            log.error("capture \(id): the microphone did not start: \(AppLog.describe(error))")
         }
         log.info("capture \(id): the voice is heard by \(model.id) (\(transcriber.current.route.why.words))")
     }
@@ -895,7 +1062,10 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
     /// `heard` (with no voice, `heard` alone), each with this capture's id; the end awaits it
     /// before `finish`, so the bridge has every word before the movie. Discarded: nil.
     private func endVoice(send: Bool) -> Task<Void, Never>? {
-        voice.queue.async { [voice] in voice.recognizer = nil }
+        voiceSubscription?.cancel()
+        voiceSubscription = nil
+        // the file is whole before the bundle is written
+        voiceSpan = voice.queue.sync { [voice] in voice.close() }
         let recognizer = self.recognizer
         self.recognizer = nil
         guard send else {
@@ -920,11 +1090,6 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
             guard self.id == capture else { return }
             self.upload(["heard": true])
         }
-    }
-
-    /// The microphone's sound, on the voice's queue: to the recognizer.
-    nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        if type == .microphone { voice.take(sampleBuffer) }
     }
 
     /// `copy` is the text for the clipboard: with the mind's paths, or this Mac's with `failed`.
@@ -993,15 +1158,13 @@ final class Capture: NSObject, SCStreamDelegate, SCStreamOutput, SCRecordingOutp
         return panel
     }
 
-    /// A clear window over the whole display, for the ink. Every click goes through it.
-    private func showOverlay(on screen: NSScreen) {
+    /// A clear window over the whole display, for the ink, ordered out. Every click goes through it.
+    private func makeOverlay(on screen: NSScreen) -> (overlay: NSPanel, ink: InkView)? {
         let overlay = panel(screen.frame, level: NSWindow.Level.statusBar.rawValue)
         overlay.ignoresMouseEvents = true
         let ink = InkView(frame: NSRect(origin: .zero, size: screen.frame.size))
         overlay.contentView = ink
-        OffScreen.orderFront(overlay) { overlay.orderFrontRegardless() }
-        self.overlay = overlay
-        self.ink = ink
+        return (overlay, ink)
     }
 
     private func hideOverlay() {
@@ -1087,10 +1250,14 @@ private final class InkView: NSView {
         needsDisplay = true
     }
 
-    /// Ends the stroke that runs, and answers it. A few points are no mark (⇧ for a capital letter): nil.
+    /// A shorter way is no mark (⇧ for a capital letter), as Scrawl decides.
+    static let shortest: CGFloat = 6
+
+    /// Ends the stroke that runs, and answers it. A way under `shortest` points is no mark: nil.
     func end() -> Stroke? {
         guard let stroke = strokes.last, !stroke.isEnded else { return nil }
-        guard stroke.points.count >= 5 else {
+        let length = zip(stroke.points, stroke.points.dropFirst()).reduce(CGFloat(0)) { $0 + hypot($1.1.x - $1.0.x, $1.1.y - $1.0.y) }
+        guard length >= Self.shortest else {
             strokes.removeLast()
             needsDisplay = true
             return nil

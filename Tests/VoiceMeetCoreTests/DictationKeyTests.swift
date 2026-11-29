@@ -210,7 +210,7 @@ final class KeyTapRuleTests: XCTestCase {
             case .fn(let down): acts.append(down ? key.down(at: zero) : key.up(at: zero.addingTimeInterval(1)))
             case .otherKey: acts.append(key.otherKey())
             case .escape: acts.append(key.escape())
-            case .shiftTapped: break
+            case .shiftDown: break
             }
         }
         XCTAssertEqual(acts, [.start, .cancel(quietly: true), .nothing])
@@ -272,21 +272,20 @@ final class KeyTapRuleTests: XCTestCase {
         XCTAssertTrue(key.isLocked)
     }
 
-    func testATapOfShiftAloneIsHeardOnlyWhileAskedAndAKeySpoilsIt() {
+    func testShiftDownAloneIsHeardAtOnceOnlyWhileAsked() {
         var rule = KeyTapRule()
-        XCTAssertNil(rule.flagsChanged(code: 56, fn: false, shift: true))
-        XCTAssertNil(rule.flagsChanged(code: 56, fn: false, shift: false), "not asked: nothing")
+        XCTAssertNil(rule.flagsChanged(code: 56, fn: false, shift: true), "not asked: nothing")
+        XCTAssertNil(rule.flagsChanged(code: 56, fn: false, shift: false))
         rule.hearsShift = true
-        XCTAssertTrue(rule.wantsKeyDowns)
-        XCTAssertNil(rule.flagsChanged(code: 60, fn: false, shift: true))
-        XCTAssertEqual(rule.flagsChanged(code: 60, fn: false, shift: false), .shiftTapped, "the right ⇧, down and up")
-        // ⇧A is typing, not a tap
-        _ = rule.flagsChanged(code: 56, fn: false, shift: true)
-        XCTAssertEqual(rule.keyDown(code: 0).heard, nil)
-        XCTAssertNil(rule.flagsChanged(code: 56, fn: false, shift: false))
-        // ⇧ with ⌘ is a combination
-        _ = rule.flagsChanged(code: 56, fn: false, shift: true)
-        _ = rule.flagsChanged(code: 55, fn: false, shift: true)
-        XCTAssertNil(rule.flagsChanged(code: 56, fn: false, shift: false))
+        XCTAssertFalse(rule.wantsKeyDowns, "⇧ needs no key tap")
+        XCTAssertEqual(rule.flagsChanged(code: 60, fn: false, shift: true), .shiftDown, "the right ⇧, at its press")
+        XCTAssertNil(rule.flagsChanged(code: 60, fn: false, shift: false), "its release is nothing")
+        XCTAssertEqual(rule.flagsChanged(code: 56, fn: false, shift: true), .shiftDown, "the left ⇧")
+        _ = rule.flagsChanged(code: 56, fn: false, shift: false)
+        // ⇧ with ⌘ already down is a combination
+        XCTAssertNil(rule.flagsChanged(code: 56, fn: false, shift: true, others: true))
+        // while fn is down, ⇧ is fn's combination
+        _ = rule.flagsChanged(code: 63, fn: true)
+        XCTAssertEqual(rule.flagsChanged(code: 56, fn: true, shift: true), .otherKey)
     }
 }
