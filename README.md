@@ -350,7 +350,7 @@ and cannot change it.
 
 Each act of a mind with this Mac shows twice:
 
-- **On the screen.** While the act runs, and for 4 seconds after, a pill at the top right names it
+- **On the screen.** While the act runs, and for 4 seconds after, a pill at the top right names it (not a banner: the banner itself is on the screen, and a pill too was a second notification)
   with the mind's face: "Running a command" with the command's words, "Taking a picture of the
   display", "Listening to the microphone for 5 s". The 𝑖 in the menu bar is red for that time. The
   pill is in no picture or recording of the screen, so a mind's own screenshot does not show it.

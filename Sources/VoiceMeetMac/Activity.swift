@@ -49,6 +49,10 @@ final class ActivityLog: ObservableObject {
         pill.forget()
     }
 
+    /// Acts that are on the screen already, and so get no pill: a banner is itself what the person
+    /// sees, and a pill naming it too was a second notification for one (Jonas, 30 Nov 2026).
+    private var seenAlready: Set<String> = []
+
     /// An act starts. The answer names it for `ended`.
     func began(_ thing: Shareable, doing: String, did: String, detail: String? = nil) -> String {
         let act = UUID().uuidString.lowercased()
@@ -56,7 +60,11 @@ final class ActivityLog: ObservableObject {
         let fact = DeviceFact.actStarted(act: act, thing: thing.id, doing: doing, detail: detail)
         fold.take(ContextEvent(fact, at: Date()))
         publish(fact)
-        if showsPill, let row = rows.first(where: { $0.act == act }) { pill.show(rows, mind: mind, newAct: row.order) }
+        if thing == .banners {
+            seenAlready.insert(act)
+        } else if showsPill, let row = rows.first(where: { $0.act == act }) {
+            pill.show(rows, mind: mind, newAct: row.order)
+        }
         return act
     }
 
@@ -66,7 +74,9 @@ final class ActivityLog: ObservableObject {
         let fact = DeviceFact.actEnded(act: act, did: did, failure: failure)
         fold.take(ContextEvent(fact, at: Date()))
         publish(fact)
-        if showsPill { pill.show(rows, mind: mind) }
+        // a banner's end brings no pill; a pill in sight shows it ended
+        let quiet = seenAlready.remove(act) != nil
+        if showsPill, !quiet || pill.isVisible { pill.show(rows, mind: mind) }
     }
 
     /// An event of the context, read back.
