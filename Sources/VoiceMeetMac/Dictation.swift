@@ -112,6 +112,13 @@ final class Dictation: SpeechClient {
     var endCapture: () -> Void = {}
     /// Esc in that capture: it ends, and nothing is sent.
     var discardCapture: () -> Void = {}
+    /// ⏎ in that capture: it ends, and goes to iterate instead of where the cursor is.
+    var captureToMind: () -> Void = {}
+    /// A dictation's words go to iterate (README, "Send to iterate"): the mind this Mac is lent to
+    /// gets them as an input. False when no mind is set up.
+    var sendToMind: (_ text: String) -> Bool = { _ in false }
+    /// ⏎ ended this dictation: its words go to iterate, not where the cursor is.
+    private var sendsToMind = false
     /// This dictation became a capture: its last words go to it, not where the cursor is.
     private var becameCapture = false
     /// The press of fn that ended a capture: its release does nothing.
@@ -239,6 +246,21 @@ final class Dictation: SpeechClient {
         act(key.escape())
     }
 
+    /// ⏎ (the tap, or `dictation.return` on the control socket): a dictation kept on ends and its
+    /// words go to iterate; a capture that one became ends and goes to iterate.
+    func returnPressed() {
+        if key.state == .idle, captureTakesFn() {
+            log.info("⏎: the capture goes to iterate")
+            return captureToMind()
+        }
+        guard key.isLocked, isRunning else { return }
+        log.info("⏎: the dictation goes to iterate")
+        sendsToMind = true
+        key.ended()
+        keyChanged()
+        finish()
+    }
+
     /// A capture started or ended: Esc is heard while one that a dictation became runs.
     func captureChanged() {
         keyChanged()
@@ -252,6 +274,7 @@ final class Dictation: SpeechClient {
             fnChanged(down: down, at: time)
         case .escape: escape()
         case .shiftDown(let time): shiftDown(at: time)
+        case .returnKey: returnPressed()
         case .otherKey:
             if key.wantsOtherKeys { log.info("fn with another key: a combination, the dictation ends") }
             act(key.otherKey())
@@ -298,7 +321,7 @@ final class Dictation: SpeechClient {
         // Esc in a capture that a dictation became discards it, and does not reach the app in front
         let capture = key.state == .idle && captureTakesFn()
         let canBecome = key.isLocked && canBecomeCapture()
-        tap.want(FnTap.Interest(escape: key.state != .idle || capture, swallowsEscape: key.isLocked || capture, shift: canBecome))
+        tap.want(FnTap.Interest(escape: key.state != .idle || capture, swallowsEscape: key.isLocked || capture, shift: canBecome, returnKey: key.isLocked || capture))
         // the ink's window and the screen's list, ready before the ⇧
         prepareCapture(canBecome && isRunning)
     }
@@ -410,6 +433,7 @@ final class Dictation: SpeechClient {
         case .level(let level):
             pill.level = level
         case .failed(let reason):
+            sendsToMind = false
             if becameCapture {
                 becameCapture = false
                 _ = handToCapture("")
@@ -436,6 +460,10 @@ final class Dictation: SpeechClient {
                     log.info(lastLine ?? "")
                     return onChange()
                 }
+            }
+            if sendsToMind {
+                sendsToMind = false
+                return toMind(said)
             }
             write(said)
         }
@@ -538,6 +566,19 @@ final class Dictation: SpeechClient {
         log.info("cancelled with no sign")
         hidePill(after: 0)
         onChange()
+    }
+
+    /// ⏎: the text goes to iterate, as an input of the mind this Mac is lent to. Nothing is pasted.
+    /// It stays in the history (`keep`) when no mind takes it.
+    private func toMind(_ text: String) {
+        lastText = text
+        guard !text.isEmpty else { return end("Heard no words at \(Lend.clock(Date()))", failed: nil) }
+        let words = Spoken.wordCount(text)
+        guard sendToMind(text) else {
+            return end("\(words) words not sent at \(Lend.clock(Date())): no mind is set up (they are in the history)", failed: "Not sent: no mind")
+        }
+        DictationSound.shared.play(.written)
+        end("Sent \(words) words to iterate at \(Lend.clock(Date()))", failed: nil)
     }
 
     /// The text goes where the cursor is: on the clipboard, ⌘V, and the clipboard as it was.
@@ -693,6 +734,12 @@ struct DictationPillRow: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.accentText)
                         .accessibilityLabel("Stays on")
+                    // fn writes where the cursor is; ⏎ sends to iterate (README, "Send to iterate")
+                    Text("⏎ iterate")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.t3)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 DictationClock(clock: model.clock)
             case .writing:

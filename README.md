@@ -960,18 +960,34 @@ There is one pill and one view, and a capture's row is a version of a dictation'
 - The app's log gives the times: the ink's window in front, the first ink point and the movie's
   start, each in ms after the press.
 - Your words from before the ⇧ go into the capture's transcript as its first words.
-- The next press of **fn** ends the capture and sends it. **Esc** ends it and sends nothing (it does not reach the app in front).
+- The next press of **fn** ends the capture and sends it. **Esc** ends it and sends nothing (it does not reach the app in front). **⏎** ends it and sends its text to iterate ("Send to iterate" below).
 - The capture's text (its id and `itx.getScrawl`) is written where the cursor is, and it also
   stays on the clipboard. ⌥⇧S ends it too.
 
 ⇧ is heard only while a dictation stays on, and only when a capture can start now (Screen
 Recording given, no capture running). ⇧ with ⌘, ⌥ or ⌃ already down is a combination.
 
+### Send to iterate
+
+fn writes where the cursor is. **⏎** sends to iterate instead. The pill of a dictation that
+stays on says so ("⏎ iterate").
+- **In a dictation that stays on**, ⏎ ends it, and its words go to the mind this Mac is lent to as
+  one input. Nothing is pasted.
+- **In a capture that a dictation became**, ⏎ ends and sends the capture. Its text (the id and
+  `itx.getScrawl`) goes to the mind as an input, not where the cursor is.
+- **It is the input bar's event.** It is the same job (`bridge/input.mjs`) and the same
+  `device/input-submitted` as the bar (⌥⇧Space), with `kind` set to `dictation` or `scrawl`, and a
+  scrawl's `capture` id. The app knows no agent. The mind decides where an input goes: in the
+  iterate mind, its router forwards it to an agent that already works on it, or starts a new
+  agent, and inputs.iterate.com shows each input's fate.
+- ⏎ is swallowed while it is heard, as Esc is. A ⏎ with no mind set up sends nothing. The words
+  stay in the dictation history, and the panel says so.
+
 - **fn needs Accessibility.** The app hears fn with event taps of the session, which macOS
   gives only to an app with Accessibility (the permission that also writes the text for you). One
   tap hears the modifier keys; the tap for key presses is on only while fn is down or a dictation
-  goes, so the rest of the Mac's typing passes no tap of this app. It swallows one key: Esc while
-  a dictation stays on, so that Esc does not reach the app in front. Without the permission, ⌥⇧D still works, its first use opens the permission's guide, and
+  goes, so the rest of the Mac's typing passes no tap of this app. It swallows two keys: Esc and ⏎
+  while a dictation stays on, so that they do not reach the app in front. Without the permission, ⌥⇧D still works, its first use opens the permission's guide, and
   Settings › Dictation says so. macOS can act on 🌐 too (the emoji
   picker, or its own dictation): when System Settings › Keyboard › "Press 🌐 key to" is not "Do
   Nothing", Settings › Dictation says to set it, with **Open Keyboard Settings**. The app changes

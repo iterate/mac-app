@@ -215,6 +215,10 @@ final class Capture: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     /// The words the dictation heard before this capture, once they came: its first segment.
     private var before: String?
     private var pasted = false
+    /// ⏎ ended this capture: its text goes to iterate, not where the cursor is.
+    private var sendsToMind = false
+    /// A capture's text goes to iterate as an input (`MindInput.sendDirect`), with the capture's id.
+    var sendToMind: (_ text: String, _ capture: String) -> Void = { _, _ in }
 
     /// The next press of fn ends this capture, and Esc discards it: a dictation became it.
     var takesFn: Bool { byDictation && phase.isOn }
@@ -229,12 +233,13 @@ final class Capture: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         byDictation = true
         before = nil
         pasted = false
+        sendsToMind = false
         begin(at: pressed)
     }
 
     /// The pill's line while a capture records.
     private static func drawsLine(byDictation: Bool) -> String {
-        byDictation ? "⇧ and move draws · fn sends" : "⇧ and move draws · ⌥⇧S sends"
+        byDictation ? "⇧ draws · fn pastes · ⏎ iterate" : "⇧ and move draws · ⌥⇧S sends"
     }
 
     /// The dictation's words before this capture. False when no capture that a dictation became
@@ -256,6 +261,13 @@ final class Capture: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     func discardFromEsc() {
         guard takesFn else { return }
         finish(send: false)
+    }
+
+    /// ⏎, in a capture that a dictation became: end and send, and its text goes to iterate.
+    func sendFromReturn() {
+        guard takesFn else { return }
+        sendsToMind = true
+        finish(send: true)
     }
 
     /// fn, in a capture that a dictation became: end and send.
@@ -1113,11 +1125,19 @@ final class Capture: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             copiedAt = NSPasteboard.general.changeCount
             if line["failed"] == nil {
                 log.info("capture \(id): \(text.count) characters copied")
-                say("Copied: paste it to an agent", progress: pill.progress)
-                // a capture that a dictation became: its text where the cursor is, once
+                // a capture that a dictation became: its text where the cursor is, or to iterate
+                // after ⏎, once
                 if byDictation, !pasted {
                     pasted = true
-                    paste(text)
+                    if sendsToMind {
+                        say("Sent to iterate", progress: pill.progress)
+                        sendToMind(text, id)
+                    } else {
+                        say("Copied: paste it to an agent", progress: pill.progress)
+                        paste(text)
+                    }
+                } else {
+                    say("Copied: paste it to an agent", progress: pill.progress)
                 }
             }
         }
@@ -1130,7 +1150,7 @@ final class Capture: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             // The folder stays: an agent on this Mac reads the pictures from it.
             lastLine = "Sent to \(mind) at \(Lend.clock(Date())), and copied"
             lastFailed = false
-            say("Copied: paste it to an agent", for: 3)
+            say(sendsToMind ? "Sent to iterate" : "Copied: paste it to an agent", for: 3)
             onChange()
         }
     }

@@ -15,7 +15,8 @@ import os
 ///   not a listening one, so that its callback has run before the next event passes: it switches
 ///   on the other tap at fn down, before the key that may follow (fn-arrow).
 /// - one for `keyDown`, on only while fn is down or a dictation goes (`KeyTapRule.wantsKeyDowns`).
-///   It swallows one thing, Esc while a dictation is locked, so that Esc reaches no app.
+///   It swallows two things, Esc and ⏎ while a dictation is locked (or a capture that one became
+///   runs), so that they reach no app.
 ///
 /// Each callback does almost nothing: on the taps' thread it runs `KeyTapRule` under a lock and
 /// hands the few events that matter to the main actor, in their order. The tap knows fn's state
@@ -30,6 +31,8 @@ final class FnTap: @unchecked Sendable {
         case otherKey
         /// ⇧ went down alone: when, as the tap heard it.
         case shiftDown(at: Date)
+        /// ⏎ while a dictation is locked or a capture that one became runs: it goes to iterate.
+        case returnKey
     }
 
     /// What the dictation wants from the keys, set by the main actor.
@@ -40,6 +43,8 @@ final class FnTap: @unchecked Sendable {
         var swallowsEscape = false
         /// A dictation is locked: ⇧ down alone makes it a capture.
         var shift = false
+        /// A dictation is locked, or a capture that one became runs: ⏎ sends it to iterate.
+        var returnKey = false
     }
 
     private struct Taps {
@@ -71,6 +76,7 @@ final class FnTap: @unchecked Sendable {
             taps.rule.escape = wanted.escape
             taps.rule.swallowsEscape = wanted.swallowsEscape
             taps.rule.hearsShift = wanted.shift
+            taps.rule.hearsReturn = wanted.returnKey
             taps.fit()
         }
     }
@@ -147,6 +153,7 @@ final class FnTap: @unchecked Sendable {
         case .escape: event = .escape
         case .otherKey: event = .otherKey
         case .shiftDown: event = .shiftDown(at: Date())
+        case .returnKey: event = .returnKey
         }
         let handle = handle
         DispatchQueue.main.async { MainActor.assumeIsolated { handle(event) } }

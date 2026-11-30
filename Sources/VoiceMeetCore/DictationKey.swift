@@ -178,6 +178,9 @@ public struct KeyTapRule: Equatable, Sendable {
         /// ⇧ went down with no other modifier, while `hearsShift`: a dictation kept on with no key
         /// becomes a capture at once, and the ⇧ held draws (README, "Dictation becomes a capture").
         case shiftDown
+        /// ⏎ while `hearsReturn`: the dictation's words, or the capture, go to iterate instead of
+        /// where the cursor is (README, "Send to iterate").
+        case returnKey
     }
 
     /// fn (63, `kVK_Function`), and the 🌐 key of some keyboards (179).
@@ -185,6 +188,8 @@ public struct KeyTapRule: Equatable, Sendable {
     public static let escapeCode: Int64 = 53
     /// The left and the right ⇧.
     public static let shiftCodes: Set<Int64> = [56, 60]
+    /// Return, and the keypad's Enter.
+    public static let returnCodes: Set<Int64> = [36, 76]
 
     /// fn is down, as the tap's own events say.
     public private(set) var fnDown = false
@@ -194,10 +199,12 @@ public struct KeyTapRule: Equatable, Sendable {
     public var swallowsEscape = false
     /// A dictation is locked: ⇧ going down matters (`shiftDown`).
     public var hearsShift = false
+    /// A dictation is locked, or a capture that one became runs: ⏎ goes to it and to no app.
+    public var hearsReturn = false
 
     public init() {}
 
-    public var wantsKeyDowns: Bool { fnDown || escape }
+    public var wantsKeyDowns: Bool { fnDown || escape || hearsReturn }
 
     /// A modifier changed: fn itself, or another one, which is fn's combination while fn is down.
     /// `shift`: whether the event's flags hold ⇧; `others`: whether they hold ⌘, ⌥ or ⌃.
@@ -218,6 +225,7 @@ public struct KeyTapRule: Equatable, Sendable {
         // down: that is fn itself, not fn's combination, or every tap would be thrown away
         if Self.fnCodes.contains(code) { return (nil, false) }
         if code == Self.escapeCode, escape { return (.escape, swallowsEscape) }
+        if Self.returnCodes.contains(code), hearsReturn, !fnDown { return (.returnKey, true) }
         return (fnDown ? .otherKey : nil, false)
     }
 
