@@ -210,7 +210,7 @@ final class KeyTapRuleTests: XCTestCase {
             case .fn(let down): acts.append(down ? key.down(at: zero) : key.up(at: zero.addingTimeInterval(1)))
             case .otherKey: acts.append(key.otherKey())
             case .escape: acts.append(key.escape())
-            case .shiftDown: break
+            case .shiftDown, .returnKey: break
             }
         }
         XCTAssertEqual(acts, [.start, .cancel(quietly: true), .nothing])
@@ -287,5 +287,21 @@ final class KeyTapRuleTests: XCTestCase {
         // while fn is down, ⇧ is fn's combination
         _ = rule.flagsChanged(code: 63, fn: true)
         XCTAssertEqual(rule.flagsChanged(code: 56, fn: true, shift: true), .otherKey)
+    }
+
+    func testReturnGoesToIterateOnlyWhileAskedAndIsSwallowed() {
+        var rule = KeyTapRule()
+        XCTAssertFalse(rule.wantsKeyDowns)
+        XCTAssertEqual(rule.keyDown(code: 36).heard, nil, "not asked: Return is the app's")
+        XCTAssertFalse(rule.keyDown(code: 36).swallow)
+        rule.hearsReturn = true
+        XCTAssertTrue(rule.wantsKeyDowns, "Return needs the key tap")
+        XCTAssertEqual(rule.keyDown(code: 36).heard, .returnKey)
+        XCTAssertTrue(rule.keyDown(code: 36).swallow, "it reaches no app")
+        XCTAssertEqual(rule.keyDown(code: 76).heard, .returnKey, "the keypad's Enter")
+        // while fn is down, Return is fn's combination
+        _ = rule.flagsChanged(code: 63, fn: true)
+        XCTAssertEqual(rule.keyDown(code: 36).heard, .otherKey)
+        XCTAssertFalse(rule.keyDown(code: 36).swallow)
     }
 }

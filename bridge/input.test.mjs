@@ -180,3 +180,16 @@ test("a send with no answer is aborted: its PUT ends and nothing is appended aft
     local.remove();
   }
 });
+
+test("a dictation or a scrawl sent with ⏎ says its kind, and a scrawl its capture; an odd kind is left out", async () => {
+  const { send, events } = mind();
+  await send({ id: "d1", text: "fix the pill", at: "2026-11-30T10:00:00Z", kind: "dictation" });
+  const scrawl = mind();
+  await scrawl.send({ id: "s1", text: "itx.getScrawl", at: "2026-11-30T10:00:00Z", kind: "scrawl", capture: "20261130T100000Z-ab12" });
+  const odd = mind();
+  await odd.send({ id: "o1", text: "x", at: "2026-11-30T10:00:00Z", kind: "Not A Kind!", capture: "../x" });
+  assert.equal(events()[0].payload.kind, "dictation");
+  assert.equal(events()[0].payload.capture, undefined);
+  assert.deepEqual([scrawl.events()[0].payload.kind, scrawl.events()[0].payload.capture], ["scrawl", "20261130T100000Z-ab12"]);
+  assert.deepEqual([odd.events()[0].payload.kind, odd.events()[0].payload.capture], [undefined, undefined]);
+});

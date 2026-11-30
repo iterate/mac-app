@@ -8,9 +8,10 @@
 // mind's files as /devices/<name>/inputs/<id>/<n>-<name> (upload.mjs). Then ONE event is appended
 // to the context /devices/<name>:
 //
-//   device/input-submitted { id, text, at, files: [{ path, name, contentType, bytes }] }
+//   device/input-submitted { id, text, at, files: [{ path, name, contentType, bytes }], kind?, capture? }
 //
-// with the idempotency key `device/input-submitted/<id>`: a second send of the same input (the
+// `kind` says where it came from when it is not the bar: "dictation" (⏎ in a dictation kept on) or
+// "scrawl" (⏎ in a capture that a dictation became, with `capture`, its id). With the idempotency key `device/input-submitted/<id>`: a second send of the same input (the
 // answer of the first one was lost) adds no second event. That event is the whole contract: this
 // job and the app know no agent and no backend. What a mind does with an input is its config.
 //
@@ -114,6 +115,8 @@ export async function sendInput({ input, name, link, folder, say = () => {}, sil
       text: String(input.text ?? ""),
       at: input.at,
       files: files.map(({ path, name, contentType, bytes }) => ({ path, name, contentType, bytes })),
+      ...(typeof input.kind === "string" && /^[a-z-]{1,20}$/.test(input.kind) ? { kind: input.kind } : {}),
+      ...(typeof input.capture === "string" && /^[\w.-]{1,80}$/.test(input.capture) ? { capture: input.capture } : {}),
     };
     if (marker && !sentBefore) writeFileSync(marker, JSON.stringify({ digest }));
     try {

@@ -226,6 +226,8 @@ final class MindInput: SpeechClient {
     var isListening: Bool { session.isListening(for: self) }
     /// The bridge each input that is being sent holds, by its id.
     private var sending: [String: MindBridge] = [:]
+    /// The inputs sent with no bar (`sendDirect`), by id: their kind and their mind.
+    private var direct: [String: (kind: String, mind: String)] = [:]
     /// A click in another app or on the desktop while the bar has the keyboard: it closes the bar.
     private var outside: [Any] = []
     private var downAt: NSPoint?
@@ -544,6 +546,44 @@ final class MindInput: SpeechClient {
         close()
     }
 
+    /// A dictation's words or a scrawl's text, straight to iterate with no bar (README, "Send to
+    /// iterate"): ONE input of the mind this Mac is lent to (or the bar's mind, or the first), on the
+    /// same job and the same event as the bar's, `device/input-submitted`, with its `kind`
+    /// ("dictation", "scrawl") and a scrawl's `capture` id. The mind decides where it goes (the
+    /// iterate mind's `inputs.ts`). False when no mind is set up. Its end is a line in the log and
+    /// the panel; a failed one stays in the dictation history.
+    @discardableResult
+    func sendDirect(_ text: String, kind: String, capture: String? = nil) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let choices = choices(),
+            let mind = choices.minds.first(where: { $0.mind == choices.active }) ?? choices.minds.first(where: { $0.mind == model.mind }) ?? choices.minds.first
+        else { return false }
+        let id = MindInputModel.newId()
+        let folder = Self.folder.appendingPathComponent(id)
+        var input: [String: Any] = ["id": id, "text": text, "at": ISO8601DateFormatter().string(from: Date()), "files": [] as [Any], "kind": kind]
+        if let capture { input["capture"] = capture }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]).write(to: folder.appendingPathComponent("input.json"))
+        } catch {
+            log.error("input \(id): not written: \(AppLog.describe(error))")
+            return false
+        }
+        // the same bridge and the same handler as the bar's inputs: a job has one handler
+        let bridge = MindBridge.of(mind: mind.mind, name: mind.name, helpers: choices.helpers)
+        sending[id] = bridge
+        direct[id] = (kind, mind.mind)
+        bridge.on("input") { [weak self, weak bridge] line in
+            guard let self, let bridge else { return }
+            self.bridgeSaid(line, from: bridge)
+        }
+        bridge.hold("input \(id)")
+        bridge.send("input", ["input": id, "folder": folder.path])
+        // The log holds counts, never the words.
+        log.info("input \(id): a \(kind) of \(text.count) characters goes to \(mind.mind) as \(mind.name)")
+        return true
+    }
+
     /// For `ui.state` on the control socket.
     func controlState() -> [String: Any] {
         var phase: String
@@ -564,13 +604,28 @@ final class MindInput: SpeechClient {
         if let status = line["exited"] as? Int {
             for (id, held) in sending where held === bridge {
                 letGo(id)
-                senderEnded(Int32(status), of: id)
+                if direct[id] != nil { directEnded(id, ["failed": "the sender ended (\(status))"]) } else { senderEnded(Int32(status), of: id) }
             }
             return
         }
         guard let id = line["input"] as? String, sending[id] === bridge else { return }
         if line["done"] != nil || line["failed"] != nil { letGo(id) }
+        if direct[id] != nil { return directEnded(id, line) }
         senderSaid(line, of: id)
+    }
+
+    /// A line of an input sent with no bar: only its end matters, as a line in the log and the panel.
+    private func directEnded(_ id: String, _ line: [String: Any]) {
+        guard line["done"] != nil || line["failed"] != nil, let sent = direct.removeValue(forKey: id) else { return }
+        if let reason = line["failed"] as? String {
+            lastLine = "A \(sent.kind) did not go to \(sent.mind): \(reason.prefix(200))"
+            lastFailed = true
+        } else {
+            lastLine = "A \(sent.kind) went to \(sent.mind) at \(Lend.clock(Date()))"
+            lastFailed = false
+        }
+        log.info("input \(id): \(lastLine ?? "")")
+        onChange()
     }
 
     private func letGo(_ id: String) {
