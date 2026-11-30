@@ -7,9 +7,10 @@ import SwiftUI
 /// its own row. A dictation that becomes a capture (README, "Dictation becomes a capture") changes
 /// the row in place, in the same pass as the ⇧ that asks for it; it is never two windows.
 ///
-/// One owner draws in it at a time. A capture's pill takes clicks (Discard, Send) and is in no
-/// screen picture, no movie and no share of the screen; a dictation's takes no click, so the app
-/// in front keeps them. A newer owner covers the one before, which comes back when the newer one
+/// One owner draws in it at a time. A capture's pill is in no screen picture, no movie and no share
+/// of the screen. The pill can be dragged anywhere, and it stays there for every later pill, on any
+/// display; a double click puts it back at the bottom middle. A click on it never makes this app
+/// active: the app in front keeps the keyboard. A newer owner covers the one before, which comes back when the newer one
 /// hides (a dictation during a capture started by ⌥⇧S).
 @MainActor
 final class Pill: ObservableObject {
@@ -41,8 +42,7 @@ final class Pill: ObservableObject {
     private struct Shown {
         let owner: Owner
         var width: CGFloat
-        let screen: NSScreen?
-        let takesClicks: Bool
+        var screen: NSScreen?
         /// It comes back when a newer owner hides; not after `handOver`.
         var comesBack = true
     }
@@ -60,10 +60,10 @@ final class Pill: ObservableObject {
 
     /// `owner` draws its row in the pill, `width` points wide, at the bottom of `screen` (the
     /// display under the pointer when nil).
-    func show(_ owner: Owner, width: CGFloat, on screen: NSScreen? = nil, takesClicks: Bool) {
+    func show(_ owner: Owner, width: CGFloat, on screen: NSScreen? = nil) {
         if let shown, shown.owner != owner, shown.comesBack, panel?.isVisible == true, covered?.owner != owner { covered = shown }
         if shown?.owner != owner || panel?.isVisible != true {
-            shown = Shown(owner: owner, width: width, screen: screen ?? Self.screenUnderPointer, takesClicks: takesClicks)
+            shown = Shown(owner: owner, width: width, screen: screen ?? Self.screenUnderPointer)
         } else {
             shown?.width = width
         }
@@ -95,11 +95,10 @@ final class Pill: ObservableObject {
     private func put() {
         guard let shown else { return }
         let panel = self.panel ?? makePanel()
-        panel.ignoresMouseEvents = !shown.takesClicks
         // a capture's pill is in no picture or movie of the screen: its ink is
         panel.sharingType = shown.owner == .capture ? .none : .readOnly
         let visible = (shown.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 800, height: 600)
-        panel.setFrame(NSRect(x: visible.midX - shown.width / 2, y: visible.minY + Self.bottom, width: shown.width, height: Self.height), display: false)
+        panel.setFrame(Self.frame(width: shown.width, in: visible, moved: Self.moved), display: false)
         if drawn != shown.owner {
             drawn = shown.owner
             // the new row is on the screen now, before the work that follows in this pass (a
@@ -109,6 +108,40 @@ final class Pill: ObservableObject {
             CATransaction.flush()
         }
         OffScreen.orderFront(panel) { panel.orderFrontRegardless() }
+    }
+
+    /// The pill's frame in a display's visible frame: at the bottom middle, moved by the person's
+    /// drag, and always whole on the display.
+    static func frame(width: CGFloat, in visible: NSRect, moved: CGSize) -> NSRect {
+        let x = visible.midX - width / 2 + moved.width
+        let y = visible.minY + bottom + moved.height
+        return NSRect(
+            x: min(max(x, visible.minX), visible.maxX - width),
+            y: min(max(y, visible.minY), visible.maxY - height),
+            width: width, height: height)
+    }
+
+    /// How far the person dragged the pill from the bottom middle, its centre's move in points.
+    private static var moved: CGSize {
+        get {
+            let pair = AppEnvironment.current.defaults.array(forKey: "pill.moved") as? [Double] ?? []
+            return pair.count == 2 ? CGSize(width: pair[0], height: pair[1]) : .zero
+        }
+        set { AppEnvironment.current.defaults.set([Double(newValue.width), Double(newValue.height)], forKey: "pill.moved") }
+    }
+
+    /// The person let go of the pill: where it is now is where every later pill goes.
+    fileprivate func dragged() {
+        guard let panel, let visible = (panel.screen ?? NSScreen.main)?.visibleFrame else { return }
+        Self.moved = CGSize(width: panel.frame.midX - visible.midX, height: panel.frame.minY - (visible.minY + Self.bottom))
+        // a pill dragged to another display stays on it
+        if let screen = panel.screen { shown?.screen = screen }
+    }
+
+    /// A double click: the pill goes back to the bottom middle.
+    fileprivate func putBack() {
+        Self.moved = .zero
+        put()
     }
 
     private static var screenUnderPointer: NSScreen? {
@@ -127,7 +160,7 @@ final class Pill: ObservableObject {
         panel.hasShadow = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: PillView(pill: self))
+        let host = NSHostingView(rootView: PillView(pill: self, canDrag: true))
         // the window's size is the pill's: a new word lays out the row, never the window
         host.sizingOptions = []
         host.autoresizingMask = [.width, .height]
@@ -142,6 +175,8 @@ struct PillView: View {
     @ObservedObject var pill: Pill
     /// A drawing's clock: the time at that moment, with no timer.
     var now: Date?
+    /// The pill on the screen: it can be dragged. A drawing has no window to drag.
+    var canDrag = false
 
     var body: some View {
         Group {
@@ -153,7 +188,39 @@ struct PillView: View {
         .font(.system(size: Theme.Size.pillText))
         .foregroundStyle(Theme.t1)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // under the row: its buttons take their clicks, the rest of the pill drags
+        .background { if canDrag { PillDragArea(pill: pill) } }
         .background(Theme.surface, in: Pill.shape)
         .overlay(Pill.shape.strokeBorder(Theme.edge, lineWidth: 1))
+    }
+}
+
+/// The part of the pill that drags its window: everything but the buttons. A double click puts the
+/// pill back at the bottom middle.
+private struct PillDragArea: NSViewRepresentable {
+    let pill: Pill
+
+    func makeNSView(context: Context) -> Area { Area(pill: pill) }
+    func updateNSView(_ view: Area, context: Context) {}
+
+    final class Area: NSView {
+        private let pill: Pill
+
+        init(pill: Pill) {
+            self.pill = pill
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        // the first click drags, with no click to make the window key first
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            guard event.clickCount < 2 else { return pill.putBack() }
+            // AppKit moves the window until the button is let go, then returns
+            window?.performDrag(with: event)
+            pill.dragged()
+        }
     }
 }

@@ -1202,7 +1202,7 @@ final class Capture: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         pill.progress = progress
         pill.send = { [weak self] in self?.send() }
         pill.discard = { [weak self] in Task { @MainActor in await self?.end(send: false) } }
-        Pill.shared.show(.capture, width: pill.width, on: screen, takesClicks: true)
+        Pill.shared.show(.capture, width: pill.width, on: screen)
         guard let seconds else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             // a newer line stays
