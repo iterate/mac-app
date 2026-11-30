@@ -452,7 +452,7 @@ private struct GeneralPage: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("settings.key.capture")
                 }
-                SettingsRow(title: "Input", detail: "One bar: talk or type to a mind.") {
+                SettingsRow(title: "Speak", detail: "Talk; then fn pastes and ⏎ sends to iterate.") {
                     KeyRecorder(id: HotKey.Combo.input.id, combo: choices.inputKey, problem: state.keyProblems[HotKey.Combo.input.id], actions: actions)
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("settings.key.input")

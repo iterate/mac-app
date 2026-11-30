@@ -14,6 +14,9 @@ final class DictationPillModel: ObservableObject {
         case listening
         case writing
         case failed(String)
+        /// Sent to iterate: where it went ("Sent to iterate", "→ a new agent", "→ <title>"), and
+        /// then the start of the agent's answer.
+        case sent(String, detail: String?)
     }
 
     /// The pill's clock: none while it is hidden, so that nothing ticks then.
@@ -114,9 +117,18 @@ final class Dictation: SpeechClient {
     var discardCapture: () -> Void = {}
     /// ⏎ in that capture: it ends, and goes to iterate instead of where the cursor is.
     var captureToMind: () -> Void = {}
-    /// A dictation's words go to iterate (README, "Send to iterate"): the mind this Mac is lent to
-    /// gets them as an input. False when no mind is set up.
-    var sendToMind: (_ text: String) -> Bool = { _ in false }
+    /// A dictation's words go to iterate (README, "Speaking"): the mind this Mac is lent to gets
+    /// them as an input, with the context taken at ⏎. The input's id, or nil when no mind is set up.
+    var sendToMind: (_ text: String, _ context: Task<SpeakingContext, Never>?) -> String? = { _, _ in nil }
+    /// What is on the screen, taken at ⏎ (`SpeakingContext`): nil where none is taken.
+    var takeContext: () -> Task<SpeakingContext, Never>? = { nil }
+    /// A reply that came after the pill went: one banner with Open (title, words, link).
+    var lateReply: (_ text: String, _ link: String?) -> Void = { _, _ in }
+    /// The context taken at this dictation's ⏎.
+    private var context: Task<SpeakingContext, Never>?
+    /// The input that the pill tells the fate of now, and the agent's chat it opens.
+    private var fateOf: String?
+    private var fateLink: String?
     /// ⏎ ended this dictation: its words go to iterate, not where the cursor is.
     private var sendsToMind = false
     /// This dictation became a capture: its last words go to it, not where the cursor is.
@@ -188,6 +200,17 @@ final class Dictation: SpeechClient {
         act(key.up(at: Date()))
     }
 
+    /// ⌥⇧Space: speaking starts and stays on, as a double tap of fn does (README, "Speaking"); then
+    /// fn pastes, ⏎ sends to iterate, ⇧ draws and Esc throws it away. Pressed again while it is on,
+    /// it sends to iterate, as ⏎.
+    func speak() {
+        if key.isLocked, isRunning { return returnPressed() }
+        guard key.state == .idle else { return }
+        log.info("⌥⇧Space: speaking starts, kept on")
+        shortcutPressed()
+        shortcutReleased()
+    }
+
     /// fn went down or up (the tap, or `dictation.fn` on the control socket).
     func fnChanged(down: Bool, at time: Date = Date()) {
         // a capture that a dictation became ends at the next press of fn, and sends
@@ -255,6 +278,8 @@ final class Dictation: SpeechClient {
         }
         guard key.isLocked, isRunning else { return }
         log.info("⏎: the dictation goes to iterate")
+        // what is on the screen now, before the pill's change or the end of the listening
+        context = takeContext()
         sendsToMind = true
         key.ended()
         keyChanged()
@@ -568,17 +593,53 @@ final class Dictation: SpeechClient {
         onChange()
     }
 
-    /// ⏎: the text goes to iterate, as an input of the mind this Mac is lent to. Nothing is pasted.
-    /// It stays in the history (`keep`) when no mind takes it.
+    /// ⏎: the text goes to iterate, as an input of the mind this Mac is lent to, with what was on
+    /// the screen. Nothing is pasted. It stays in the history (`keep`) when no mind takes it. The
+    /// pill stays and tells what became of it (`fate`).
     private func toMind(_ text: String) {
         lastText = text
+        let context = self.context
+        self.context = nil
         guard !text.isEmpty else { return end("Heard no words at \(Lend.clock(Date()))", failed: nil) }
         let words = Spoken.wordCount(text)
-        guard sendToMind(text) else {
+        guard let id = sendToMind(text, context) else {
             return end("\(words) words not sent at \(Lend.clock(Date())): no mind is set up (they are in the history)", failed: "Not sent: no mind")
         }
         DictationSound.shared.play(.written)
-        end("Sent \(words) words to iterate at \(Lend.clock(Date()))", failed: nil)
+        end("Sent \(words) words to iterate at \(Lend.clock(Date()))", failed: nil, sent: id)
+    }
+
+    /// The pill waits this long for the mind's decision, then for the agent's answer.
+    static let fateWaits = (routed: 10.0, reply: 25.0, read: 8.0)
+
+    /// What became of input `id`, from the job `input` (`MindInput.onFate`): the pill says where it
+    /// went, then the start of the agent's answer, and a click on it opens that agent's chat. An
+    /// answer that comes after the pill went is one banner with Open.
+    func fate(_ id: String, _ line: [String: Any]) {
+        // the pill tells this input's fate until it goes or a new dictation starts (both clear `fateOf`)
+        let shows = fateOf == id && !isRunning
+        if let routed = line["routed"] as? [String: Any] {
+            guard shows else { return }
+            fateLink = routed["link"] as? String
+            let title = (routed["toTitle"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            pill.phase = .sent(routed["how"] as? String == "forwarded" ? "→ \(title ?? "an agent at work")" : "→ a new agent", detail: nil)
+            hidePill(after: Self.fateWaits.reply)
+        } else if let reply = line["reply"] as? [String: Any], let text = reply["text"] as? String {
+            let link = reply["link"] as? String ?? fateLink
+            guard shows else { return lateReply(text, link) }
+            if case .sent(let head, _) = pill.phase { pill.phase = .sent(head, detail: text) }
+            hidePill(after: Self.fateWaits.read)
+        } else if line["failed"] != nil, shows {
+            pill.phase = .failed("Not sent to iterate")
+            hidePill(after: 4)
+        }
+    }
+
+    /// A click on the pill while it tells a fate: the agent's chat.
+    private func openFate() {
+        guard let link = fateLink, let url = URL(string: link), ["https", "http"].contains(url.scheme ?? "") else { return }
+        NSWorkspace.shared.open(url)
+        hidePill(after: 0)
     }
 
     /// The text goes where the cursor is: on the clipboard, ⌘V, and the clipboard as it was.
@@ -620,7 +681,7 @@ final class Dictation: SpeechClient {
         end("Wrote \(words) words at \(Lend.clock(Date()))", failed: nil)
     }
 
-    private func end(_ line: String, failed: String?) {
+    private func end(_ line: String, failed: String?, sent: String? = nil) {
         // the log holds counts, never the words
         log.info(line)
         lastLine = line
@@ -628,7 +689,14 @@ final class Dictation: SpeechClient {
         lastFailed = failed != nil
         // the pill is a newer dictation's now: it stays as it is
         guard !isRunning else { return onChange() }
-        if let failed {
+        if let sent {
+            // it went to iterate: the pill stays, and says what became of it
+            fateOf = sent
+            fateLink = nil
+            pill.phase = .sent("Sent to iterate", detail: nil)
+            Pill.shared.clicked = (.dictation, { [weak self] in self?.openFate() })
+            hidePill(after: Self.fateWaits.routed)
+        } else if let failed {
             pill.phase = .failed(failed)
             hidePill(after: 4)
         } else {
@@ -645,6 +713,7 @@ final class Dictation: SpeechClient {
         case .listening: phase = "listening"
         case .writing: phase = "writing"
         case .failed(let reason): phase = "failed: \(reason)"
+        case .sent(let head, let detail): phase = "sent: \(head)\(detail == nil ? "" : " · answered")"
         }
         let keyState: String
         switch key.state {
@@ -664,6 +733,10 @@ final class Dictation: SpeechClient {
     /// The one pill at the bottom of the display under the pointer (`Pill`).
     private func showPill() {
         hide?.cancel()
+        // a new dictation: the fate of the one before is no longer the pill's
+        fateOf = nil
+        fateLink = nil
+        Pill.shared.clicked = nil
         Pill.shared.show(.dictation, width: Pill.dictationWidth)
     }
 
@@ -673,6 +746,8 @@ final class Dictation: SpeechClient {
             MainActor.assumeIsolated {
                 guard let self, !self.isRunning else { return }
                 Pill.shared.hide(.dictation)
+                self.fateOf = nil
+                Pill.shared.clicked = nil
                 // nothing ticks while it is hidden
                 self.pill.clock = .none
             }
@@ -734,8 +809,8 @@ struct DictationPillRow: View {
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.accentText)
                         .accessibilityLabel("Stays on")
-                    // fn writes where the cursor is; ⏎ sends to iterate (README, "Send to iterate")
-                    Text("⏎ iterate")
+                    // the two outputs, and the rest (README, "Speaking")
+                    Text("fn paste · ⏎ iterate · ⇧ draw · esc")
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.t3)
                         .lineLimit(1)
@@ -753,6 +828,15 @@ struct DictationPillRow: View {
             case .failed(let reason):
                 Circle().fill(Theme.live).frame(width: 9, height: 9)
                 Text(reason).lineLimit(1)
+                Spacer(minLength: 0)
+            case .sent(let head, let detail):
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.accentText)
+                Text(head).lineLimit(1).layoutPriority(1)
+                if let detail {
+                    Text(detail).foregroundStyle(Theme.t2).lineLimit(1).truncationMode(.tail)
+                }
                 Spacer(minLength: 0)
             }
         }

@@ -33,6 +33,9 @@ final class Pill: ObservableObject {
     let capture = CapturePill()
     /// The owner whose row the view draws.
     @Published private(set) var drawn: Owner
+    /// A click on the pill (a press let go where it was, not a drag) does this while that owner
+    /// draws: a dictation sent to iterate opens its agent's chat.
+    var clicked: (owner: Owner, act: () -> Void)?
 
     /// A pill of its own, for a drawing (`--render-input`, `--render-capture`).
     init(drawing owner: Owner = .dictation) {
@@ -219,7 +222,10 @@ private struct PillDragArea: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             guard event.clickCount < 2 else { return pill.putBack() }
             // AppKit moves the window until the button is let go, then returns
+            let before = window?.frame.origin
             window?.performDrag(with: event)
+            // let go where it was pressed: a click
+            if window?.frame.origin == before, let clicked = pill.clicked, clicked.owner == pill.drawn { return clicked.act() }
             pill.dragged()
         }
     }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// THE PERSON'S INPUT TO A MIND, while they write it and while it goes: a text and files
-/// (README, "Input"). Pure: the app's bar (`MindInput`) shows it and does what it says.
+/// (README, "Typing instead: the input bar"). Pure: the app's bar (`MindInput`) shows it and does what it says.
 ///
 /// An input is sent whole, by the job `input` of `bridge/mind.mjs`: the files into the mind's
 /// files, then one event. While it goes the draft is `sending`; `done` gives a new, empty draft; a failure keeps

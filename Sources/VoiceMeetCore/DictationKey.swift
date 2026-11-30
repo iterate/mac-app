@@ -179,7 +179,7 @@ public struct KeyTapRule: Equatable, Sendable {
         /// becomes a capture at once, and the ⇧ held draws (README, "Dictation becomes a capture").
         case shiftDown
         /// ⏎ while `hearsReturn`: the dictation's words, or the capture, go to iterate instead of
-        /// where the cursor is (README, "Send to iterate").
+        /// where the cursor is (README, "Speaking").
         case returnKey
     }
 

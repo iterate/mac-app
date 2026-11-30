@@ -9,7 +9,7 @@ import VoiceMeetCore
 ///
 /// - `capture.toggle`, `capture.mark {points}`, `input.toggle`: what ⌥⇧S, ink and ⌥⇧Space do.
 /// - `dictation.start`, `dictation.stop`: a hold of fn (its release at least `DictationKey.hold`
-///   after its press); `dictation.fn {down}`: fn down or up; `dictation.esc`: Esc; `dictation.shift`: ⇧ down alone; `dictation.return`: ⏎ (to iterate).
+///   after its press); `dictation.fn {down}`: fn down or up; `dictation.esc`: Esc; `dictation.shift`: ⇧ down alone; `dictation.return`: ⏎ (to iterate); `dictation.speak`: ⌥⇧Space (speaking starts, kept on).
 /// - `listen.write`: what ⌥⇧W, "Paste the last transcript", does: the newest entry of the history
 ///   (a dictation, or a stretch of Always listen) is written (README, "Dictation").
 /// - `approval.answer {allow, keep?}`: answers the Ask question that waits, as its panel's buttons
@@ -47,6 +47,7 @@ final class ControlSocket {
     var dictationEscape: () -> Void = {}
     var dictationShift: () -> Void = {}
     var dictationReturn: () -> Void = {}
+    var dictationSpeak: () -> Void = {}
     var writeSaid: () -> Void = {}
     /// The panel's Pause Sharing and Resume: the owner's alone, never a mind's.
     var pauseSharing: (Bool) -> Void = { _ in }
@@ -112,6 +113,8 @@ final class ControlSocket {
             dictationEscape()
         case "dictation.shift":
             dictationShift()
+        case "dictation.speak":
+            dictationSpeak()
         case "dictation.return":
             dictationReturn()
         case "listen.write":
@@ -252,7 +255,7 @@ final class ControlSocket {
             }
         default:
             throw EndpointRefusal(
-                "No method \"\(method)\". The methods are: ui.state, ui.tree, ui.press, ui.type, ui.scroll, ui.key, perf.reset, input.toggle, capture.toggle, capture.mark, dictation.start, dictation.stop, dictation.fn, dictation.esc, dictation.shift, dictation.return, listen.write, approval.answer.")
+                "No method \"\(method)\". The methods are: ui.state, ui.tree, ui.press, ui.type, ui.scroll, ui.key, perf.reset, input.toggle, capture.toggle, capture.mark, dictation.start, dictation.stop, dictation.fn, dictation.esc, dictation.shift, dictation.return, dictation.speak, listen.write, approval.answer.")
         }
         return [:]
     }
