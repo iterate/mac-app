@@ -8,7 +8,10 @@
 // mind's files as /devices/<name>/inputs/<id>/<n>-<name> (upload.mjs). Then ONE event is appended
 // to the context /devices/<name>:
 //
-//   device/input-submitted { id, text, at, files: [{ path, name, contentType, bytes }], kind?, capture? }
+//   device/input-submitted { id, text, at, files: [{ path, name, contentType, bytes }], kind?, capture?, context? }
+//
+// `context` is what was on the screen when the person pressed ⏎ (SpeakingContext.swift): `app`,
+// `title`, `url`, `selection`, each a string, only those the Mac's sharing switches allow.
 //
 // `kind` says where it came from when it is not the bar: "dictation" (⏎ in a dictation kept on) or
 // "scrawl" (⏎ in a capture that a dictation became, with `capture`, its id). With the idempotency key `device/input-submitted/<id>`: a second send of the same input (the
@@ -117,6 +120,7 @@ export async function sendInput({ input, name, link, folder, say = () => {}, sil
       files: files.map(({ path, name, contentType, bytes }) => ({ path, name, contentType, bytes })),
       ...(typeof input.kind === "string" && /^[a-z-]{1,20}$/.test(input.kind) ? { kind: input.kind } : {}),
       ...(typeof input.capture === "string" && /^[\w.-]{1,80}$/.test(input.capture) ? { capture: input.capture } : {}),
+      ...(contextOf(input.context) ? { context: contextOf(input.context) } : {}),
     };
     if (marker && !sentBefore) writeFileSync(marker, JSON.stringify({ digest }));
     try {
@@ -139,13 +143,85 @@ export async function sendInput({ input, name, link, folder, say = () => {}, sil
   }
 }
 
-/** The line `{ input, folder }` of the app: the input of `<folder>/input.json`, then `done` or `failed`. */
+/** The context of an input: its string fields only, each bounded. Null when it has none. */
+export function contextOf(value) {
+  if (!value || typeof value !== "object") return null;
+  const context = {};
+  for (const [key, most] of [["app", 200], ["title", 200], ["url", 2000], ["selection", 2000]])
+    if (typeof value[key] === "string" && value[key].trim()) context[key] = value[key].slice(0, most);
+  return Object.keys(context).length ? context : null;
+}
+
+/** Where the mind writes what became of each input (the iterate mind's inputs.ts). */
+export const INPUTS = "/inputs";
+export const ROUTED = "input/routed";
+const REPLY = /(^|\/)agent-ui\/message-sent$/;
+
+/** The offset just after the newest event of `context`: what is read from there on is new. */
+export async function headOf(context) {
+  let after = 0;
+  for (let pages = 0; pages < 200; pages += 1) {
+    const page = await context.readEvents(after, 500);
+    if (page.atHead || page.scannedThroughOffset <= after) return Math.max(after, page.scannedThroughOffset);
+    after = page.scannedThroughOffset;
+  }
+  return after;
+}
+
+/** The first event after `after` on `context` that `matches`, read again every `every` ms for at
+ *  most `ms`; null when none came. Each page is copied: an event of a page is a handle until then. */
+async function firstAfter(context, after, matches, { ms, every, sleep, now }) {
+  const until = now() + ms;
+  for (;;) {
+    const page = await context.readEvents(after, 500);
+    for (const event of JSON.parse(JSON.stringify(page.events ?? []))) if (matches(event)) return event;
+    after = Math.max(after, page.scannedThroughOffset ?? after);
+    if (!page.atHead) continue;
+    if (now() >= until) return null;
+    await sleep(every);
+  }
+}
+
+/**
+ * What became of input `id` of device `name`, said to the app: `{ routed: { how, to, toTitle,
+ * link } }` when the mind decided (the `input/routed` fact on /inputs after `inputsAfter`), then
+ * `{ reply: { text, link } }` with the start of the agent's first answer after that, then
+ * `{ watched: true }`. A step that does not come in its time ends the watch with what was said.
+ * The link is the mind's own (`itx.config.dashLink`), never built here.
+ */
+export async function watchFate({ itx, name, id, inputsAfter, say, routedMs = 30_000, replyMs = 180_000, every = 1_000, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), now = Date.now }) {
+  try {
+    const fact = await firstAfter(itx.cd(INPUTS), inputsAfter, (event) => event?.type === ROUTED && event.payload?.device === name && event.payload?.input === id, { ms: routedMs, every, sleep, now });
+    if (!fact) return;
+    const { how, to, toTitle } = fact.payload;
+    // a mind with no Dash link for it: the pill says where it went, and opens nothing
+    const link = await (async () => String(await itx.config.dashLink({ view: "agent", contextPath: to })))().catch(() => null);
+    say({ routed: { how, to, toTitle: toTitle ?? null, link } });
+    const agent = itx.cd(to);
+    // a new agent's whole log is its answer to this input; a forwarded one's from now
+    const from = how === "started" ? 0 : await headOf(agent);
+    const reply = await firstAfter(agent, from, (event) => REPLY.test(String(event?.type)) && typeof event.payload?.message === "string", { ms: replyMs, every, sleep, now });
+    if (reply) say({ reply: { text: reply.payload.message.replace(/\s+/g, " ").trim().slice(0, 300), link } });
+  } catch (error) {
+    say({ watchFailed: String(error?.message ?? error).slice(0, 200) });
+  } finally {
+    say({ watched: true });
+  }
+}
+
+/** The line `{ input, folder, watch? }` of the app: the input of `<folder>/input.json`, then `done`
+ *  or `failed`; with `watch`, then what became of it (`watchFate`). */
 export async function inputJob({ line, name, link, say }) {
+  let sent;
+  let inputsAfter = 0;
   try {
     const input = JSON.parse(readFileSync(join(line.folder, "input.json"), "utf8"));
-    await sendInput({ input, name, link, folder: line.folder, say });
+    // the end of /inputs before the event: the decision about it comes after
+    if (line.watch) inputsAfter = await headOf((await link.now(60_000)).itx.cd(INPUTS)).catch(() => 0);
+    sent = await sendInput({ input, name, link, folder: line.folder, say });
     say({ done: true });
   } catch (error) {
-    say({ failed: String(error?.message ?? error).slice(0, 300) });
+    return say({ failed: String(error?.message ?? error).slice(0, 300) });
   }
+  if (line.watch) await watchFate({ itx: (await link.now(60_000)).itx, name, id: sent.id, inputsAfter, say });
 }

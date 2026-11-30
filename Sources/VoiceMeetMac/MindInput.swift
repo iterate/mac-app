@@ -178,8 +178,9 @@ final class VoiceLevel: ObservableObject {
     @Published var level: Float = 0
 }
 
-/// THE INPUT: ⌥⇧Space in any app opens one bar. It listens at once: the person talks, types, or
-/// both, pastes or drops files, chooses the mind, and presses Return (README, "Input").
+/// THE INPUT BAR, the typed fallback of speaking: the panel's Type button opens one bar. It listens
+/// at once: the person talks, types, or both, pastes or drops files, chooses the mind, and presses
+/// Return (README, "Typing instead: the input bar"). ⌥⇧Space starts speaking, not this bar.
 ///
 /// What is said is written on this Mac (the app's one foreground listening, `SpeechSession`, with
 /// the chosen mind's word list). The microphone is open only while the bar is open and has the
@@ -228,6 +229,12 @@ final class MindInput: SpeechClient {
     private var sending: [String: MindBridge] = [:]
     /// The inputs sent with no bar (`sendDirect`), by id: their kind and their mind.
     private var direct: [String: (kind: String, mind: String)] = [:]
+    /// What became of an input sent with no bar, as the job `input` hears it from the mind: its
+    /// fate (`routed`: `how`, `to`, `toTitle`, `link`) and then its agent's first answer (`reply`:
+    /// `text`, `link`). The dictation's pill shows them (README, "Speaking").
+    var onFate: (_ id: String, _ line: [String: Any]) -> Void = { _, _ in }
+    /// The inputs with no bar that went, while their job still tells what became of them.
+    private var watchedSent: Set<String> = []
     /// A click in another app or on the desktop while the bar has the keyboard: it closes the bar.
     private var outside: [Any] = []
     private var downAt: NSPoint?
@@ -546,31 +553,44 @@ final class MindInput: SpeechClient {
         close()
     }
 
-    /// A dictation's words or a scrawl's text, straight to iterate with no bar (README, "Send to
-    /// iterate"): ONE input of the mind this Mac is lent to (or the bar's mind, or the first), on the
-    /// same job and the same event as the bar's, `device/input-submitted`, with its `kind`
-    /// ("dictation", "scrawl") and a scrawl's `capture` id. The mind decides where it goes (the
-    /// iterate mind's `inputs.ts`). False when no mind is set up. Its end is a line in the log and
-    /// the panel; a failed one stays in the dictation history.
+    /// A dictation's words or a scrawl's text, straight to iterate with no bar (README,
+    /// "Speaking"): ONE input of the mind this Mac is lent to (or the bar's mind, or the first), on
+    /// the same job and the same event as the bar's, `device/input-submitted`, with its `kind`
+    /// ("dictation", "scrawl"), a scrawl's `capture` id, and what was on the screen (`context`,
+    /// taken at ⏎: its fields, and its picture as a file). The mind decides where it goes (the
+    /// iterate mind's `inputs.ts`), and the job then tells what became of it (`onFate`). Nil when
+    /// no mind is set up, else the input's id. Its end is a line in the log and the panel; a failed
+    /// one stays in the dictation history.
     @discardableResult
-    func sendDirect(_ text: String, kind: String, capture: String? = nil) -> Bool {
+    func sendDirect(_ text: String, kind: String, capture: String? = nil, context: Task<SpeakingContext, Never>? = nil) -> String? {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let choices = choices(),
             let mind = choices.minds.first(where: { $0.mind == choices.active }) ?? choices.minds.first(where: { $0.mind == model.mind }) ?? choices.minds.first
-        else { return false }
+        else { return nil }
         let id = MindInputModel.newId()
+        Task { @MainActor in
+            let context = await context?.value ?? SpeakingContext()
+            self.sendDirect(id: id, text: text, kind: kind, capture: capture, context: context, mind: mind, helpers: choices.helpers)
+        }
+        return id
+    }
+
+    private func sendDirect(id: String, text: String, kind: String, capture: String?, context: SpeakingContext, mind: LendView.Mind, helpers: MindSession.Helpers) {
         let folder = Self.folder.appendingPathComponent(id)
-        var input: [String: Any] = ["id": id, "text": text, "at": ISO8601DateFormatter().string(from: Date()), "files": [] as [Any], "kind": kind]
+        var input: [String: Any] = ["id": id, "text": text, "at": ISO8601DateFormatter().string(from: Date()), "kind": kind]
+        input["files"] = context.picture.map { [["local": $0.path, "name": "screen.jpg", "contentType": "image/jpeg"]] } ?? [] as [Any]
         if let capture { input["capture"] = capture }
+        if !context.fields.isEmpty { input["context"] = context.fields }
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try JSONSerialization.data(withJSONObject: input, options: [.sortedKeys]).write(to: folder.appendingPathComponent("input.json"))
         } catch {
             log.error("input \(id): not written: \(AppLog.describe(error))")
-            return false
+            onFate(id, ["failed": "not written"])
+            return
         }
         // the same bridge and the same handler as the bar's inputs: a job has one handler
-        let bridge = MindBridge.of(mind: mind.mind, name: mind.name, helpers: choices.helpers)
+        let bridge = MindBridge.of(mind: mind.mind, name: mind.name, helpers: helpers)
         sending[id] = bridge
         direct[id] = (kind, mind.mind)
         bridge.on("input") { [weak self, weak bridge] line in
@@ -578,10 +598,11 @@ final class MindInput: SpeechClient {
             self.bridgeSaid(line, from: bridge)
         }
         bridge.hold("input \(id)")
-        bridge.send("input", ["input": id, "folder": folder.path])
+        // the job stays on after the append, to tell what became of it
+        bridge.send("input", ["input": id, "folder": folder.path, "watch": true])
         // The log holds counts, never the words.
-        log.info("input \(id): a \(kind) of \(text.count) characters goes to \(mind.mind) as \(mind.name)")
-        return true
+        let fields = context.fields.keys.sorted().joined(separator: ", ")
+        log.info("input \(id): a \(kind) of \(text.count) characters goes to \(mind.mind) as \(mind.name), with \(fields.isEmpty ? "no context" : fields)\(context.picture == nil ? "" : " and a picture")")
     }
 
     /// For `ui.state` on the control socket.
@@ -604,19 +625,47 @@ final class MindInput: SpeechClient {
         if let status = line["exited"] as? Int {
             for (id, held) in sending where held === bridge {
                 letGo(id)
-                if direct[id] != nil { directEnded(id, ["failed": "the sender ended (\(status))"]) } else { senderEnded(Int32(status), of: id) }
+                if direct[id] != nil {
+                    // sent, and only the watch ended: what became of it is not known here
+                    if watchedSent.remove(id) != nil {
+                        direct[id] = nil
+                        onFate(id, ["watched": true])
+                    } else {
+                        onFate(id, ["failed": "the sender ended"])
+                        directEnded(id, ["failed": "the sender ended (\(status))"])
+                    }
+                } else {
+                    senderEnded(Int32(status), of: id)
+                }
             }
             return
         }
         guard let id = line["input"] as? String, sending[id] === bridge else { return }
+        if direct[id] != nil {
+            // an input sent with no bar is held until its job stops telling what became of it
+            if line["watched"] != nil || line["failed"] != nil { letGo(id) }
+            if let routed = line["routed"] as? [String: Any] { log.info("input \(id): \(routed["how"] as? String ?? "routed") to \(routed["to"] as? String ?? "?")") }
+            if line["reply"] != nil { log.info("input \(id): its agent answered") }
+            if let failed = line["watchFailed"] as? String { log.info("input \(id): what became of it is not known: \(failed)") }
+            if line["done"] != nil || line["routed"] != nil || line["reply"] != nil || line["failed"] != nil { onFate(id, line) }
+            return directEnded(id, line)
+        }
         if line["done"] != nil || line["failed"] != nil { letGo(id) }
-        if direct[id] != nil { return directEnded(id, line) }
         senderSaid(line, of: id)
     }
 
     /// A line of an input sent with no bar: only its end matters, as a line in the log and the panel.
     private func directEnded(_ id: String, _ line: [String: Any]) {
-        guard line["done"] != nil || line["failed"] != nil, let sent = direct.removeValue(forKey: id) else { return }
+        if line["done"] != nil { watchedSent.insert(id) }
+        if line["watched"] != nil {
+            watchedSent.remove(id)
+            direct[id] = nil
+            onFate(id, line)
+            return
+        }
+        // the end of the send (`done`), or a failure; the watch goes on after `done`
+        guard line["done"] != nil || line["failed"] != nil, let sent = line["done"] != nil ? direct[id] : direct.removeValue(forKey: id) else { return }
+        if line["failed"] != nil { watchedSent.remove(id) }
         if let reason = line["failed"] as? String {
             lastLine = "A \(sent.kind) did not go to \(sent.mind): \(reason.prefix(200))"
             lastFailed = true

@@ -321,12 +321,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dictation.endCapture = { capture.endFromFn() }
         dictation.discardCapture = { capture.discardFromEsc() }
         dictation.captureToMind = { capture.sendFromReturn() }
-        // ⏎ sends a scrawl's text to iterate, as an input of kind "scrawl" (README, "Send to iterate")
+        // ⏎ sends a scrawl's text to iterate, as an input of kind "scrawl" (README, "Speaking")
         capture.sendToMind = { [weak self] text, id in _ = self?.input.sendDirect(text, kind: "scrawl", capture: id) }
         if let combo = choices.captureKey { register(combo, "capture", "starts and ends one", pressed: { capture.toggle() }) }
     }
 
-    /// ⌥⇧Space opens the input: a text and files, to one of the minds this Mac knows (`MindInput`).
+    /// ⌥⇧Space starts speaking, as a double tap of fn (README, "Speaking"). The typed input (a
+    /// text and files, `MindInput`) is the fallback: the panel's Input button opens it.
     private func startInput() {
         input.choices = { [weak self] in
             guard let config = self?.lend.config, let helpers = self?.lend.helpers else { return nil }
@@ -337,7 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         input.onChange = { [weak self] in self?.stateDidChange() }
         control?.toggleInput = { [weak self] in self?.input.toggle() }
         control?.pauseSharing = { [weak self] on in self?.pauseSharing(on) }
-        if let combo = choices.inputKey { register(combo, "input", "opens it", pressed: { [weak self] in self?.input.toggle() }) }
+        if let combo = choices.inputKey { register(combo, "input", "starts speaking", pressed: { [weak self] in self?.dictation.speak() }) }
     }
 
     /// fn and ⌥⇧D dictate into the app in front, with the word list of the mind this Mac is lent to
@@ -390,8 +391,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dictation.words = { [weak self] in self?.words.list(of: self?.lend.session?.mind) ?? .empty }
         dictation.allow = { [weak self] permission in self?.guide(permission) }
         dictation.onChange = { [weak self] in self?.stateDidChange() }
-        // ⏎ in a dictation kept on: its words go to iterate, as an input of kind "dictation"
-        dictation.sendToMind = { [weak self] text in self?.input.sendDirect(text, kind: "dictation") ?? false }
+        // ⏎ in a dictation kept on: its words go to iterate, as an input of kind "dictation", with
+        // what was on the screen; the pill says what became of it (README, "Speaking")
+        dictation.sendToMind = { [weak self] text, context in self?.input.sendDirect(text, kind: "dictation", context: context) }
+        // a copy with a home of its own takes nothing of the real screen
+        dictation.takeContext = { AppEnvironment.current.hasOwnHome ? nil : SpeakingContext.take() }
+        input.onFate = { [weak self] id, line in self?.dictation.fate(id, line) }
+        dictation.lateReply = { [weak self] text, link in
+            guard let self else { return }
+            var buttons: [[String: Any]] = [["label": "Later"]]
+            if let link { buttons.insert(["label": "Open", "open": link], at: 0) }
+            Task { @MainActor in _ = try? await self.model.banners.show(["title": "iterate answered", "body": text, "buttons": buttons, "seconds": 30.0]) }
+        }
         History.shared.read()
         control?.dictationPressed = { [weak self] in self?.dictation.holdStarted() }
         control?.dictationReleased = { [weak self] in self?.dictation.holdEnded() }
@@ -399,6 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         control?.dictationEscape = { [weak self] in self?.dictation.escape() }
         control?.dictationShift = { [weak self] in self?.dictation.shiftDown() }
         control?.dictationReturn = { [weak self] in self?.dictation.returnPressed() }
+        control?.dictationSpeak = { [weak self] in self?.dictation.speak() }
         dictation.watchKeys()
         register(.dictation, "dictation", "held, dictates; tapped, stays on", pressed: { [weak self] in self?.dictation.shortcutPressed() }, released: { [weak self] in self?.dictation.shortcutReleased() })
     }
@@ -470,7 +482,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The keys that Settings › General sets: what each is in the log and in a refusal, and what it does.
     private static let settableKeys: [UInt32: (what: String, name: String, does: String)] = [
         HotKey.Combo.capture.id: ("capture", "capture", "starts and ends one"),
-        HotKey.Combo.input.id: ("input", "the input", "opens it"),
+        HotKey.Combo.input.id: ("speaking", "Speak", "starts speaking"),
         HotKey.Combo.writeSaid.id: ("paste the last transcript", "Paste the last transcript", "pastes the newest transcript of the history"),
     ]
 

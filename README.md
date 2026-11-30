@@ -416,7 +416,7 @@ again:
 | `device/act-started`      | A mind's act with this Mac starts (above, "What a mind does with the Mac"). Its idempotency key is `device/act-started/<act>`                                    | `act`, `thing`, `doing`, `detail`                             |
 | `device/act-ended`        | The act is over. Its idempotency key is `device/act-ended/<act>`                                                                                                        | `act`, `did`, `failure`                                       |
 | `device/control-configured` | Always while the Mac is lent: at each connection, and when Control this Mac, Accessibility or a display's choice changes the offer. Kept (below, "Drive") | `kind`, `lend`, `control` (`"ask"`, `"shared"` or `null`), `displays`, `why` |
-| `device/input-submitted`  | You sent an input with ⌥⇧Space (below, "Input"). It goes to the mind you chose, which need not be the one this Mac is lent to                                             | `id`, `text`, `at`, `files`                                   |
+| `device/input-submitted`  | You sent what you said with ⏎, or typed into the input bar (below, "Speaking"). A typed one goes to the mind you chose, which need not be the one this Mac is lent to  | `id`, `text`, `at`, `files`, `kind`, `capture`, `context`     |
 
 A key event holds the key itself, so what you type goes to the mind, but never a password
 (`SecretKeys`). A key goes to no mind, not even as a key code, while macOS's secure input is on
@@ -872,10 +872,47 @@ echo '{"job":"capture","capture":"<id>","folder":"<folder>","finish":true}' \
   | node bridge/mind.mjs <mind> --name <name> --iterate <iterate.js>
 ```
 
-## Input: say or type what you want to a mind
+## Speaking: one start, two outputs
 
-Press **⌥⇧Space** in any app (or **Input** in the panel). One bar opens, and it
-listens: talk, type, or both, and press **Return**. That is all the bar knows: it has no commands
+Everything starts the same way: you speak. **⌥⇧Space**, or fn tapped twice, starts a dictation
+that stays on, with the one pill at the bottom of the screen. The pill names what comes next:
+"fn paste · ⏎ iterate · ⇧ draw · esc". The only choice is where the words go.
+
+- **fn pastes.** What you said is written where the cursor is ("Dictation" below).
+- **⏎ sends to iterate.** The words go to the mind this Mac is lent to as one input, with what was
+  on the screen, as a note into the Pebble ring does. Nothing is pasted. ⌥⇧Space pressed again
+  does the same.
+- **⇧ draws.** The dictation becomes a capture ("Dictation becomes a capture" below). In the
+  capture, fn pastes its text and ⏎ sends it to iterate.
+- **Esc** throws it away.
+
+**What goes with it.** At ⏎ the app takes what is on the screen (`SpeakingContext`), only inside
+the Mac's sharing switches, and nothing at all while all sharing is paused:
+- the app in front, its window's title, a browser's page and the selected text, when "Window
+  text" is not Off and macOS gave Accessibility (a password manager's window is never read);
+- a picture of the display under the pointer, as a file of the input, when that display is not
+  Off and macOS gave Screen Recording.
+Each read is bounded: after 1.5 s the input goes with what came. A copy with a home of its own
+takes nothing.
+
+**What happens.** The pill stays after ⏎. It says "Sent to iterate", then where the input went
+("→ a new agent", or "→ <the agent's title>" when an agent already at work took it), then the
+start of the agent's answer. A click on the pill opens that agent's chat in the Dash; a drag still
+moves it. The pill goes after 10 s with no decision, 25 s with no answer, or 8 s after the
+answer. An answer that comes later is one banner with **Open** (a banner is one notification:
+no act pill beside it).
+
+**How.** It is the input bar's event: the job `input` (`bridge/input.mjs`) appends
+`device/input-submitted` with `kind: "dictation"` (or `"scrawl"` with its `capture` id) and
+`context: { app, title, url, selection }`. With `watch`, the same job then reads what the mind
+decided, the fact `input/routed` on `/inputs` (the iterate mind's `inputs.ts`), asks the mind for
+the agent's Dash link, and reads the agent's log for its first answer, for at most 30 s and then
+3 minutes. The app knows no agent: the mind decides where an input goes.
+
+### Typing instead: the input bar
+
+When you would rather type, or add files, the panel's **Type** button opens one bar. It listens
+too: talk, type, or both, and press **Return**. That is all the bar knows: it has no commands
 and no list of actions. What happens with your words is the mind's own matter.
 
 - **The microphone.** The bar starts by listening. What you say is written into the text as you
@@ -883,7 +920,7 @@ and no list of actions. What happens with your words is the mind's own matter.
   with the word list of the mind the input goes to. The
   button at the right shows the loudness; a click, or **⌘D**, turns the microphone off, and again
   on. Words that you change by hand stay as you made them: only what you say after that comes in.
-  The microphone is open only while the bar is open: Escape, Return and ⌥⇧Space close it. A bar
+  The microphone is open only while the bar is open: Escape and Return close it. A bar
   that comes back with a failed input does not listen.
 
 - **Files.** **⌘V** adds the files on the clipboard, or a picture that is there with no file (a
@@ -896,7 +933,7 @@ and no list of actions. What happens with your words is the mind's own matter.
   bar starts with the mind you chose last, else the one this Mac is lent to. The choice changes
   nothing of the lend: an input can go to a mind this Mac is not lent to.
 - **Keys.** ⇧Return and ⌥Return make a new line. Escape, or a click outside the bar, closes it and
-  keeps what you wrote; ⌥⇧Space opens it again. The text grows to six lines, then scrolls.
+  keeps what you wrote; **Type** opens it again. The text grows to six lines, then scrolls.
 
 Return closes the bar at once. One input goes at a time: while it goes, the bar shows it and takes
 no new one. The input goes up as you, as a capture does: the job `input` of that mind's process
@@ -960,28 +997,12 @@ There is one pill and one view, and a capture's row is a version of a dictation'
 - The app's log gives the times: the ink's window in front, the first ink point and the movie's
   start, each in ms after the press.
 - Your words from before the ⇧ go into the capture's transcript as its first words.
-- The next press of **fn** ends the capture and sends it. **Esc** ends it and sends nothing (it does not reach the app in front). **⏎** ends it and sends its text to iterate ("Send to iterate" below).
+- The next press of **fn** ends the capture and sends it. **Esc** ends it and sends nothing (it does not reach the app in front). **⏎** ends it and sends its text to iterate ("Speaking" above).
 - The capture's text (its id and `itx.getScrawl`) is written where the cursor is, and it also
   stays on the clipboard. ⌥⇧S ends it too.
 
 ⇧ is heard only while a dictation stays on, and only when a capture can start now (Screen
 Recording given, no capture running). ⇧ with ⌘, ⌥ or ⌃ already down is a combination.
-
-### Send to iterate
-
-fn writes where the cursor is. **⏎** sends to iterate instead. The pill of a dictation that
-stays on says so ("⏎ iterate").
-- **In a dictation that stays on**, ⏎ ends it, and its words go to the mind this Mac is lent to as
-  one input. Nothing is pasted.
-- **In a capture that a dictation became**, ⏎ ends and sends the capture. Its text (the id and
-  `itx.getScrawl`) goes to the mind as an input, not where the cursor is.
-- **It is the input bar's event.** It is the same job (`bridge/input.mjs`) and the same
-  `device/input-submitted` as the bar (⌥⇧Space), with `kind` set to `dictation` or `scrawl`, and a
-  scrawl's `capture` id. The app knows no agent. The mind decides where an input goes: in the
-  iterate mind, its router forwards it to an agent that already works on it, or starts a new
-  agent, and inputs.iterate.com shows each input's fate.
-- ⏎ is swallowed while it is heard, as Esc is. A ⏎ with no mind set up sends nothing. The words
-  stay in the dictation history, and the panel says so.
 
 - **fn needs Accessibility.** The app hears fn with event taps of the session, which macOS
   gives only to an app with Accessibility (the permission that also writes the text for you). One
@@ -1568,9 +1589,10 @@ connection, as the endpoint's; a mind never reaches it.
 | `ui.key {key, shift?, command?}` | A key as the keyboard sends it (`tab`, `return`, `escape`, or `a`, `c`, `v`, `w`, `x`, `z` with `command`) to the key window, else the frontmost that can be key: its shortcuts, then the main menu's, then its `keyDown` |
 | `perf.input {kind, count, every?}` | `count` keys (`key`), moves (`move`) or scrolls (`scroll`) of another app, one every `every` ms (100), into the path of **Keyboard and mouse** as its monitor gives them: what that path costs, with no key of the person and no move of the pointer. The counters `inputSeen`, `published`, `focusAsks` (a key that asked the app in front for its focus), `focusMoves` and `eventsSectionBodies` (the panel's "Events to the mind" drawn) count it |
 | `perf.reset {watchMain?}` | The counters of `ui.state`'s `perf` start again from zero; `watchMain: true` starts the watch of the main queue's longest delay (it wakes the app 20 times a second, so it is off until asked), `false` stops it |
-| `input.toggle`, `capture.toggle`, `capture.mark {points}` | ⌥⇧Space, ⌥⇧S, and ink (points of the display from its top left) |
+| `input.toggle`, `capture.toggle`, `capture.mark {points}` | the panel's Type (the input bar), ⌥⇧S, and ink (points of the display from its top left) |
 | `dictation.start`, `dictation.stop` | A hold of fn: fn down, and fn up at least 0.35 s after it |
 | `dictation.fn {down}`, `dictation.esc` | fn down (`true`) or up (`false`), and Esc: a hold, a tap, or two taps that keep it on |
+| `dictation.speak`, `dictation.return`, `dictation.shift` | ⌥⇧Space (speaking starts, kept on), ⏎ (to iterate) and ⇧ down alone (a capture) |
 | `listen.write` | ⌥⇧W, "Paste the last transcript": the newest entry of the history is written ("Dictation") |
 | `approval.answer {allow, keep?}` | Answers the Ask question that waits; `keep` approves for `approval.minutes` (30 unless set). While the socket is open, the question's panel shows and its buttons answer too (`ui.press` on `approval.once`, `approval.minutes`, `approval.deny`), and no Touch ID is asked |
 
@@ -1668,7 +1690,7 @@ compiles the model for the Neural Engine once for each build of the executable, 
 `~/Library/Caches/<bundle id or process name>/com.apple.e5rt.e5bundlecache`: the first run after a
 build waits 12 to 24 s, every later process of that build about 0.2 s), `dictation-fn` (one tap of fn
 listens until its window ends and leaves no line; a hold writes the sentence; a double tap locks
-it until the next press of fn, which writes it; a lock that Esc ends writes nothing), `capture-transcript-fixture` (the
+it until the next press of fn, which writes it; a lock that Esc ends writes nothing), `speak-to-iterate` (⌥⇧Space starts speaking, ⏎ sends the sentence as an input of kind `dictation` with no context, and the pill shows the fake mind's fate and answer), `capture-transcript-fixture` (the
 sentence after 2 s of silence, pushed as a capture's buffers with their times, gives segments with
 the terms that start after the silence), `listen-always` (Always listen on, the fixture and no
 key: the sentence is one stretch with the terms, `listen.write` writes it, the fake mind gets it

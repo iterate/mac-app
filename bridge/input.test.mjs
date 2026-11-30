@@ -193,3 +193,76 @@ test("a dictation or a scrawl sent with ⏎ says its kind, and a scrawl its capt
   assert.deepEqual([scrawl.events()[0].payload.kind, scrawl.events()[0].payload.capture], ["scrawl", "20261130T100000Z-ab12"]);
   assert.deepEqual([odd.events()[0].payload.kind, odd.events()[0].payload.capture], [undefined, undefined]);
 });
+
+// ---- what became of an input sent with ⏎ (watchFate)
+
+import { contextOf, headOf, watchFate } from "./input.mjs";
+
+/** An itx with logs by path, readable a page at a time, and the Dash's links. */
+function logsItx(logs) {
+  return {
+    cd: (path) => ({
+      readEvents: async (after = 0, limit = 500) => {
+        const log = logs[path] ?? [];
+        const events = log.filter((event) => event.offset > after).slice(0, limit);
+        const through = events.length ? events.at(-1).offset : Math.max(after, log.at(-1)?.offset ?? 0);
+        return { events, atHead: !log.some((event) => event.offset > through), scannedThroughOffset: through };
+      },
+    }),
+    config: { dashLink: async ({ contextPath }) => `https://dash.example.com/a?c=${encodeURIComponent(contextPath)}` },
+  };
+}
+
+test("the fate, then the new agent's first answer, then the end of the watch", async () => {
+  const logs = {
+    "/inputs": [
+      { offset: 1, type: "input/routed", payload: { device: "jane.mac", input: "old", how: "started", to: "/agents/x" } },
+      { offset: 2, type: "input/routed", payload: { device: "jane.mac", input: "c3", how: "started", to: "/agents/mac/jane.mac/c3", toTitle: null } },
+    ],
+    "/agents/mac/jane.mac/c3": [
+      { offset: 1, type: "events.iterate.com/agent/message-received", payload: {} },
+      { offset: 2, type: "events.iterate.com/agent-ui/message-sent", payload: { message: "**Done.**   The   meeting is set." } },
+    ],
+  };
+  const lines = [];
+  await watchFate({ itx: logsItx(logs), name: "jane.mac", id: "c3", inputsAfter: 1, say: (line) => lines.push(line), sleep: async () => {} });
+  const link = "https://dash.example.com/a?c=%2Fagents%2Fmac%2Fjane.mac%2Fc3";
+  assert.deepEqual(lines, [{ routed: { how: "started", to: "/agents/mac/jane.mac/c3", toTitle: null, link } }, { reply: { text: "**Done.** The meeting is set.", link } }, { watched: true }]);
+});
+
+test("a forwarded input waits for an answer after its forward, not an older one", async () => {
+  const logs = {
+    "/inputs": [{ offset: 5, type: "input/routed", payload: { device: "jane.mac", input: "d4", how: "forwarded", to: "/agents/costs", toTitle: "Daily costs" } }],
+    "/agents/costs": [{ offset: 1, type: "events.iterate.com/agent-ui/message-sent", payload: { message: "an old answer" } }],
+  };
+  const lines = [];
+  let clock = 0;
+  const sleep = async (ms) => {
+    clock += ms;
+    if (clock === 2_000) logs["/agents/costs"].push({ offset: 2, type: "events.iterate.com/agent-ui/message-sent", payload: { message: "Added R2." } });
+  };
+  await watchFate({ itx: logsItx(logs), name: "jane.mac", id: "d4", inputsAfter: 0, say: (line) => lines.push(line), sleep, now: () => clock });
+  assert.equal(lines[0].routed.toTitle, "Daily costs");
+  assert.deepEqual(lines.slice(1), [{ reply: { text: "Added R2.", link: lines[0].routed.link } }, { watched: true }]);
+});
+
+test("no decision in its time: the watch ends with nothing more", async () => {
+  let clock = 0;
+  const lines = [];
+  await watchFate({ itx: logsItx({}), name: "jane.mac", id: "e5", inputsAfter: 0, say: (line) => lines.push(line), routedMs: 3_000, sleep: async (ms) => void (clock += ms), now: () => clock });
+  assert.deepEqual(lines, [{ watched: true }]);
+});
+
+test("the head of a log, and a context keeps only its string fields", async () => {
+  const log = Array.from({ length: 1_203 }, (_, index) => ({ offset: index + 1, type: "x", payload: {} }));
+  assert.equal(await headOf(logsItx({ "/l": log }).cd("/l")), 1_203);
+  assert.equal(await headOf(logsItx({}).cd("/none")), 0);
+  assert.deepEqual(contextOf({ app: "Safari", title: 3, url: "https://a.b", selection: " ", extra: "x" }), { app: "Safari", url: "https://a.b" });
+  assert.equal(contextOf("Safari"), null);
+});
+
+test("an input's context goes into its event", async () => {
+  const { fake, send } = mind();
+  await send({ id: "f6", text: "this one", at: "t", kind: "dictation", context: { app: "Safari", url: "https://x.y/z", bad: 1 } });
+  assert.deepEqual(fake.appended[0].payload.context, { app: "Safari", url: "https://x.y/z" });
+});

@@ -110,7 +110,7 @@ const hasFourier = () => existsSync(join(FOURIER, "ready.json"));
 /** A heard form of Beelink, with any separator (`WordList.separators`). */
 const WRONG_BEELINK = /(?<![\p{L}\p{N}])(?:b|be|bee)[\s\-\u2010-\u2015\u2212_]+link(?![\p{L}\p{N}])/iu;
 
-function withMind(home, minds = [{ mind: MIND, name: NAME }], { words, seed } = {}) {
+function withMind(home, minds = [{ mind: MIND, name: NAME }], { words, seed, routes } = {}) {
   const iterate = join(home, "fake-iterate");
   mkdirSync(join(iterate, "bin"), { recursive: true });
   mkdirSync(join(iterate, "dist"), { recursive: true });
@@ -156,7 +156,17 @@ export async function connectMind({ address }) {
     ...cd(path),
     async append(...events) {
       for (const event of events) appendFileSync(${JSON.stringify(join(home, "mind.jsonl"))}, JSON.stringify({ mind: address, path, ...event }) + "\\n");
-      return cd(path).append(...events);
+      const stored = await cd(path).append(...events);
+      // with \`routes\`, the mind's inputs.ts in short: each input starts an agent, which answers
+      if (${JSON.stringify(Boolean(routes))})
+        for (const event of events.filter((event) => event.type === "device/input-submitted")) {
+          const to = "/agents/mac/${NAME}/" + event.payload.id;
+          setTimeout(async () => {
+            await cd("/inputs").append({ type: "input/routed", payload: { device: "${NAME}", input: event.payload.id, how: "started", to, toTitle: null } });
+            setTimeout(() => cd(to).append({ type: "events.iterate.com/agent-ui/message-sent", payload: { message: "Done: the roadmap is open." } }), 500);
+          }, 300);
+        }
+      return stored;
     },
   });
   return connection;
@@ -846,6 +856,37 @@ const scenarios = {
     } finally {
       await run.quit();
     }
+  },
+
+  /**
+   * Speaking (README, "Speaking"): ⌥⇧Space starts a dictation kept on; ⏎ sends its words to the
+   * mind as one input of kind "dictation", with no context in a copy with a home of its own; the
+   * pill stays and says where it went, then the start of the agent's answer (the fake mind routes
+   * as inputs.ts does, in short).
+   */
+  "speak-to-iterate": {
+    local: "needs the speech model in ~/Library/Application Support/FluidAudio and `say`",
+    async run({ app, home }) {
+      const sent = withMind(home, undefined, { words: WORDS, routes: true });
+      const fixture = join(home, "fixture.aiff");
+      execFileSync("say", ["-o", fixture, "Herdr runs on the Beelink with Doppler"]);
+      const run = await start(app, home, { ITERATE_MAC_AUDIO_FIXTURE: fixture });
+      const dictation = async () => (await run.state()).dictation;
+      try {
+        await run.control("dictation.speak");
+        await until("speaking, kept on", 10, async () => (await dictation()).locked && (await dictation()).running);
+        await until("the words in the pill", 240, async () => /doppler/i.test((await dictation()).text));
+        await run.control("dictation.return");
+        const event = await until("the input in the fake mind", 60, () => sent().find((event) => event.type === "device/input-submitted"));
+        if (event.payload.kind !== "dictation" || !/Doppler/.test(event.payload.text)) throw new Error(`the mind got ${JSON.stringify(event.payload)}`);
+        if (event.payload.context || event.payload.files.length) throw new Error(`a home of its own sent context: ${JSON.stringify(event.payload)}`);
+        // the fate, then the answer (the fake one comes half a second after it)
+        await until("the fate in the pill", 30, async () => (await dictation()).phase.startsWith("sent: → a new agent"));
+        await until("the answer in the pill", 30, async () => (await dictation()).phase === "sent: → a new agent · answered");
+      } finally {
+        await run.quit();
+      }
+    },
   },
 
   /** A spoken sentence, from a file in place of the microphone, written with the mind's word list. */
