@@ -623,7 +623,7 @@ final class Dictation: SpeechClient {
     /// The one pill at the bottom of the display under the pointer (`Pill`).
     private func showPill() {
         hide?.cancel()
-        Pill.shared.show(.dictation, width: Pill.dictationWidth, takesClicks: false)
+        Pill.shared.show(.dictation, width: Pill.dictationWidth)
     }
 
     private func hidePill(after seconds: Double) {
